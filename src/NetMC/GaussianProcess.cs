@@ -1,0 +1,130 @@
+using static NetMC.Functions;
+
+namespace NetMC;
+
+/// <summary>
+/// The geometry of a Hilbert space approximation to a Gaussian process (HSGP) over one input, such as age.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A Gaussian process is a prior over smooth curves. Used exactly, it needs the covariance of every pair of
+/// observations, and its cost grows with the cube of their number. The approximation writes the curve as a weighted sum
+/// of sine waves that are zero at both ends of an interval. The waves never change, so only their weights are sampled.
+/// </para>
+/// <para>
+/// The kernel is the squared exponential: values a distance d apart have covariance
+/// amplitude² exp(-d² / (2 lengthScale²)). See Riutort-Mayol and others (2022), https://arxiv.org/abs/2004.11408.
+/// </para>
+/// </remarks>
+public sealed class Hsgp
+{
+    private readonly double[] _frequencies;
+
+    /// <summary>Uses sine waves that are zero at <paramref name="centre"/> ± <paramref name="halfWidth"/>.</summary>
+    /// <param name="centre">The middle of the interval.</param>
+    /// <param name="halfWidth">
+    /// The distance from the middle to each end. It must go well beyond the data, because the curve is forced to zero at
+    /// the ends.
+    /// </param>
+    /// <param name="waves">The number of sine waves. Shorter length scales need more.</param>
+    public Hsgp(double centre, double halfWidth, int waves)
+    {
+        if (!double.IsFinite(centre))
+        {
+            throw new ArgumentOutOfRangeException(nameof(centre), centre, "Must be finite.");
+        }
+
+        if (!(halfWidth > 0) || !double.IsFinite(halfWidth))
+        {
+            throw new ArgumentOutOfRangeException(nameof(halfWidth), halfWidth, "Must be positive and finite.");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(waves, 1);
+        (Centre, HalfWidth) = (centre, halfWidth);
+        _frequencies = [.. Enumerable.Range(1, waves).Select(j => j * Math.PI / (2 * halfWidth))];
+    }
+
+    /// <summary>The middle of the interval.</summary>
+    public double Centre { get; }
+
+    /// <summary>The distance from the middle of the interval to each end.</summary>
+    public double HalfWidth { get; }
+
+    /// <summary>The number of sine waves.</summary>
+    public int Waves => _frequencies.Length;
+
+    /// <summary>Chooses an interval and number of waves by the rule of thumb in section 4.3 of the paper.</summary>
+    /// <param name="from">The lowest input at which the curve will be used, for predictions as well as data.</param>
+    /// <param name="to">The highest input at which the curve will be used.</param>
+    /// <param name="shortest">The shortest length scale the prior makes likely.</param>
+    /// <param name="longest">The longest length scale the prior makes likely.</param>
+    public static Hsgp ForDomain(double from, double to, double shortest, double longest)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(from, to);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(shortest);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(shortest, longest);
+
+        var halfRange = (to - from) / 2;
+        var halfWidth = Math.Max(1.2 * halfRange, 3.2 * longest);
+        var waves = Math.Ceiling(1.75 * halfWidth / shortest);
+
+        if (double.IsFinite(halfWidth) && waves > Array.MaxLength)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(shortest), shortest, $"Too short for this domain: it would need {waves:G3} waves.");
+        }
+
+        return new Hsgp((from + to) / 2, halfWidth, (int)waves);
+    }
+
+    /// <summary>The height of each wave at each input: a row for each input and a column for each wave.</summary>
+    internal Matrix WavesAt(ReadOnlySpan<double> inputs)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(inputs.Length, nameof(inputs));
+        var heights = new Matrix(inputs.Length, Waves);
+        var scale = 1 / Math.Sqrt(HalfWidth);
+
+        // Rounding can put an input at one of the ends just outside.
+        var furthest = HalfWidth * (1 + 1e-9);
+
+        for (var i = 0; i < inputs.Length; i++)
+        {
+            var fromCentre = inputs[i] - Centre;
+
+            if (!(Math.Abs(fromCentre) <= furthest))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(inputs),
+                    inputs[i],
+                    $"The approximation covers only {Centre - HalfWidth:G6} to {Centre + HalfWidth:G6}.");
+            }
+
+            var row = heights.MutableRow(i);
+
+            for (var j = 0; j < row.Length; j++)
+            {
+                row[j] = scale * Math.Sin(_frequencies[j] * (fromCentre + HalfWidth));
+            }
+        }
+
+        return heights;
+    }
+
+    /// <summary>The prior standard deviation of each wave's weight: the root of the kernel's spectral density.</summary>
+    internal Expr WeightScales(Expr lengthScale, Expr amplitude) =>
+        amplitude * Exp((0.25 * Math.Log(2 * Math.PI)) + (0.5 * Log(lengthScale)) - (0.25 * Square(lengthScale * _frequencies)));
+}
+
+/// <summary>An unknown smooth curve with a Gaussian process prior. Create one with <see cref="Model.GaussianProcess"/>.</summary>
+public sealed class GaussianProcess
+{
+    private readonly Hsgp _approximation;
+    private readonly Expr _weights;
+
+    internal GaussianProcess(Hsgp approximation, Expr weights) => (_approximation, _weights) = (approximation, weights);
+
+    /// <summary>
+    /// The height of the curve at each input. Call it again for other inputs of the same curve, such as ages to predict.
+    /// </summary>
+    public Expr At(params ReadOnlySpan<double> inputs) => Dot(_approximation.WavesAt(inputs), _weights);
+}

@@ -133,6 +133,8 @@ internal sealed class GatherExpr : Expr
         _indices = indices.ToArray();
     }
 
+    public ReadOnlySpan<int> Indices => _indices;
+
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
     {
         var source = inputs[0];
@@ -162,11 +164,30 @@ internal sealed class GatherExpr : Expr
     }
 }
 
-/// <summary>A function applied to each element separately.</summary>
-internal abstract class ElementwiseExpr(Expr x) : Expr(x.Length, x)
+internal sealed class DotExpr : Expr
 {
-    /// <summary>The derivative at x, given the value y already calculated there.</summary>
-    private protected abstract double Derivative(double x, double y);
+    private readonly Matrix _matrix;
+
+    public DotExpr(Matrix matrix, Expr vector)
+        : base(matrix?.Rows ?? throw new ArgumentNullException(nameof(matrix)), vector)
+    {
+        if (vector.Length != matrix.Columns)
+        {
+            throw new ArgumentException(
+                $"A matrix with {matrix.Columns} columns cannot multiply a vector of length {vector.Length}.",
+                nameof(vector));
+        }
+
+        _matrix = matrix;
+    }
+
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
+    {
+        for (var row = 0; row < output.Length; row++)
+        {
+            output[row] = TensorPrimitives.Dot(_matrix.Row(row), inputs[0]);
+        }
+    }
 
     internal override void Backward(
         ReadOnlySpan<double[]> inputs,
@@ -179,11 +200,39 @@ internal abstract class ElementwiseExpr(Expr x) : Expr(x.Length, x)
             return;
         }
 
-        var x = inputs[0];
-
-        for (var i = 0; i < gradient.Length; i++)
+        for (var row = 0; row < outputGradient.Length; row++)
         {
-            gradient[i] += outputGradient[i] * Derivative(x[i], output[i]);
+            TensorPrimitives.MultiplyAdd(_matrix.Row(row), outputGradient[row], gradient, gradient);
+        }
+    }
+}
+
+/// <summary>A function applied to each element separately.</summary>
+internal abstract class ElementwiseExpr(Expr x) : Expr(x.Length, x)
+{
+    private const int BlockLength = 256;
+
+    /// <summary>Calculates the derivative at each x, given the value y already calculated there.</summary>
+    private protected abstract void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result);
+
+    internal override void Backward(
+        ReadOnlySpan<double[]> inputs,
+        ReadOnlySpan<double> output,
+        ReadOnlySpan<double> outputGradient,
+        ReadOnlySpan<double[]?> inputGradients)
+    {
+        // A block at a time, so that the derivatives need only a small buffer on the stack.
+        Span<double> buffer = stackalloc double[Math.Min(BlockLength, output.Length)];
+        ReadOnlySpan<double> x = inputs[0];
+        Span<double> gradient = inputGradients[0];
+
+        for (var start = 0; start < gradient.Length; start += BlockLength)
+        {
+            var length = Math.Min(BlockLength, gradient.Length - start);
+            var derivative = buffer[..length];
+            var target = gradient.Slice(start, length);
+            Derivative(x.Slice(start, length), output.Slice(start, length), derivative);
+            TensorPrimitives.MultiplyAdd(outputGradient.Slice(start, length), derivative, target, target);
         }
     }
 }
@@ -193,7 +242,12 @@ internal sealed class ReciprocalExpr(Expr x) : ElementwiseExpr(x)
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
         TensorPrimitives.Reciprocal(inputs[0], output);
 
-    private protected override double Derivative(double x, double y) => -y * y;
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result)
+    {
+        // -y²
+        TensorPrimitives.Negate(y, result);
+        TensorPrimitives.Multiply(result, y, result);
+    }
 }
 
 internal sealed class ExpExpr(Expr x) : ElementwiseExpr(x)
@@ -201,7 +255,8 @@ internal sealed class ExpExpr(Expr x) : ElementwiseExpr(x)
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
         TensorPrimitives.Exp(inputs[0], output);
 
-    private protected override double Derivative(double x, double y) => y;
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result) =>
+        y.CopyTo(result);
 }
 
 internal sealed class LogExpr(Expr x) : ElementwiseExpr(x)
@@ -209,7 +264,8 @@ internal sealed class LogExpr(Expr x) : ElementwiseExpr(x)
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
         TensorPrimitives.Log(inputs[0], output);
 
-    private protected override double Derivative(double x, double y) => 1 / x;
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result) =>
+        TensorPrimitives.Reciprocal(x, result);
 }
 
 internal sealed class LogOneMinusExpr(Expr x) : ElementwiseExpr(x)
@@ -224,7 +280,12 @@ internal sealed class LogOneMinusExpr(Expr x) : ElementwiseExpr(x)
         }
     }
 
-    private protected override double Derivative(double x, double y) => -1 / (1 - x);
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result)
+    {
+        // 1 / (x - 1)
+        TensorPrimitives.Subtract(x, 1, result);
+        TensorPrimitives.Reciprocal<double>(result, result);
+    }
 }
 
 internal sealed class SigmoidExpr(Expr x) : ElementwiseExpr(x)
@@ -232,7 +293,12 @@ internal sealed class SigmoidExpr(Expr x) : ElementwiseExpr(x)
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
         TensorPrimitives.Sigmoid(inputs[0], output);
 
-    private protected override double Derivative(double x, double y) => y * (1 - y);
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result)
+    {
+        // y (1 - y)
+        TensorPrimitives.Subtract(1, y, result);
+        TensorPrimitives.Multiply(result, y, result);
+    }
 }
 
 internal sealed class LogSigmoidExpr(Expr x) : ElementwiseExpr(x)
@@ -250,22 +316,111 @@ internal sealed class LogSigmoidExpr(Expr x) : ElementwiseExpr(x)
         }
     }
 
-    private protected override double Derivative(double x, double y) => 1 / (1 + Math.Exp(x));
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result)
+    {
+        // sigmoid(-x)
+        TensorPrimitives.Negate(x, result);
+        TensorPrimitives.Sigmoid<double>(result, result);
+    }
 }
 
 internal sealed class LogGammaExpr(Expr x) : ElementwiseExpr(x)
 {
-    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
-    {
-        var x = inputs[0];
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
+        SpecialFunctions.LogGamma(inputs[0], output);
 
-        for (var i = 0; i < x.Length; i++)
+    private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result) =>
+        SpecialFunctions.Digamma(x, result);
+}
+
+/// <summary>A function applied to each pair of elements from two expressions of the same length.</summary>
+internal abstract class PairwiseExpr(Expr x, Expr n) : Expr(x.Length, x, n)
+{
+    private const int BlockLength = 256;
+
+    /// <summary>Calculates the derivative with respect to each x.</summary>
+    private protected abstract void DerivativeOfX(ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result);
+
+    /// <summary>Calculates the derivative with respect to each n.</summary>
+    private protected abstract void DerivativeOfN(ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result);
+
+    internal override void Backward(
+        ReadOnlySpan<double[]> inputs,
+        ReadOnlySpan<double> output,
+        ReadOnlySpan<double> outputGradient,
+        ReadOnlySpan<double[]?> inputGradients)
+    {
+        Span<double> buffer = stackalloc double[Math.Min(BlockLength, output.Length)];
+
+        for (var start = 0; start < output.Length; start += BlockLength)
         {
-            output[i] = SpecialFunctions.LogGamma(x[i]);
+            var length = Math.Min(BlockLength, output.Length - start);
+            var derivative = buffer[..length];
+            var x = inputs[0].AsSpan(start, length);
+            var n = inputs[1].AsSpan(start, length);
+
+            if (inputGradients[0] is { } gradientOfX)
+            {
+                DerivativeOfX(x, n, derivative);
+                ChainRule.Accumulate(gradientOfX.AsSpan(start, length), outputGradient.Slice(start, length), derivative);
+            }
+
+            if (inputGradients[1] is { } gradientOfN)
+            {
+                DerivativeOfN(x, n, derivative);
+                ChainRule.Accumulate(gradientOfN.AsSpan(start, length), outputGradient.Slice(start, length), derivative);
+            }
         }
     }
+}
 
-    private protected override double Derivative(double x, double y) => SpecialFunctions.Digamma(x);
+internal sealed class LogPowerExpr(Expr x, Expr n) : PairwiseExpr(x, n)
+{
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
+    {
+        TensorPrimitives.Log(inputs[0], output);
+        TensorPrimitives.Multiply(output, inputs[1], output);
+        ClearZeroPowers(inputs[0], inputs[1], output);
+    }
+
+    private protected override void DerivativeOfX(
+        ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result)
+    {
+        TensorPrimitives.Divide(n, x, result);
+        ClearZeroPowers(x, n, result);
+    }
+
+    private protected override void DerivativeOfN(
+        ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result) => TensorPrimitives.Log(x, result);
+
+    /// <summary>Leaves a negative x alone, because its logarithm does not exist.</summary>
+    private static void ClearZeroPowers(ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result)
+    {
+        for (var i = 0; i < result.Length; i++)
+        {
+            if (n[i] == 0 && x[i] >= 0)
+            {
+                result[i] = 0;
+            }
+        }
+    }
+}
+
+internal sealed class LogRisingPowerExpr(Expr x, Expr n) : PairwiseExpr(x, n)
+{
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
+        SpecialFunctions.LogRisingPower(inputs[0], inputs[1], output);
+
+    private protected override void DerivativeOfX(
+        ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result) =>
+        SpecialFunctions.LogRisingPowerDerivative(x, n, result);
+
+    private protected override void DerivativeOfN(
+        ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result)
+    {
+        TensorPrimitives.Add(x, n, result);
+        SpecialFunctions.Digamma(result, result);
+    }
 }
 
 internal static class ChainRule
@@ -274,9 +429,10 @@ internal static class ChainRule
     /// Adds <paramref name="outputGradient"/> times <paramref name="factor"/> to <paramref name="gradient"/>. An
     /// input that was broadcast affected every element of the output, so its contributions are summed.
     /// </summary>
-    public static void Accumulate(double[]? gradient, ReadOnlySpan<double> outputGradient, ReadOnlySpan<double> factor)
+    public static void Accumulate(
+        Span<double> gradient, ReadOnlySpan<double> outputGradient, ReadOnlySpan<double> factor)
     {
-        if (gradient is null)
+        if (gradient.IsEmpty)
         {
             return;
         }

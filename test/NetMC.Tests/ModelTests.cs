@@ -39,6 +39,10 @@ public class ModelTests
     {
         Assert.Throws<ArgumentException>(() => _model.Normal("y", 0, 1, observed: double.NaN));
         Assert.Throws<ArgumentException>(() => _model.Observe("y", new HalfNormal(1), -1));
+        Assert.Throws<ArgumentException>(() => _model.Observe("y", new LogNormal(0, 1), 0));
+        Assert.Throws<ArgumentException>(() => _model.BetaBinomial("y", 10, 0.5, 5, observed: 11));
+        Assert.Throws<ArgumentException>(() => _model.Binomial("y", 10.5, 0.5, observed: 4));
+        Assert.Throws<ArgumentException>(() => _model.Binomial("y", double.NaN, 0.5, observed: 4));
         Assert.Throws<ArgumentException>(() => _model.Binomial("y", 10, 0.5, observed: 2.5));
         Assert.Throws<ArgumentException>(() => _model.Binomial("y", 10, 0.5, observed: -1));
         Assert.Throws<ArgumentException>(() => _model.Binomial("y", 10, 0.5, observed: 11));

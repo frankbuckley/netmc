@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace NetMC.Tests;
 
 /// <summary>Checks numeric functions against values from Python's math module and SciPy.</summary>
@@ -14,7 +16,14 @@ public class ReferenceValueTests
     [InlineData(10, 12.801827480081467)]
     [InlineData(123.456, 469.60554712992956)]
     [InlineData(1e6, 12815504.569147611)]
-    public void LogGamma(double x, double expected) => AssertClose(expected, SpecialFunctions.LogGamma(x));
+    public void LogGamma(double x, double expected)
+    {
+        // Enough elements to fill a vector and leave some over.
+        var actual = new double[Vector<double>.Count + 1];
+        SpecialFunctions.LogGamma([.. Enumerable.Repeat(x, actual.Length)], actual);
+
+        Assert.All(actual, value => AssertClose(expected, value));
+    }
 
     [Theory]
     [InlineData(0.001, -1000.5755719318103)]
@@ -25,7 +34,62 @@ public class ReferenceValueTests
     [InlineData(10, 2.251752589066721)]
     [InlineData(123.456, 4.811829323828985)]
     [InlineData(1e6, 13.81551005796419)]
-    public void Digamma(double x, double expected) => AssertClose(expected, SpecialFunctions.Digamma(x));
+    public void Digamma(double x, double expected)
+    {
+        var actual = new double[Vector<double>.Count + 1];
+        SpecialFunctions.Digamma([.. Enumerable.Repeat(x, actual.Length)], actual);
+
+        Assert.All(actual, value => AssertClose(expected, value));
+    }
+
+    /// <summary>Compared with the sum of the logs of x, x + 1, ... x + n - 1, and the sum of their reciprocals.</summary>
+    [Theory]
+    [InlineData(0.001, 3, -6.2131087230474575, 1001.4987511239385)]
+    [InlineData(0.5, 1, -0.6931471805599453, 2)]
+    [InlineData(2.3, 60, 193.82130279448793, 3.5238743932747307)]
+    [InlineData(9.99, 7, 17.864512788435682, 0.5522068966016814)]
+    [InlineData(10, 7, 17.870032625999205, 0.5517607392607392)]
+    [InlineData(123.456, 810, 4978.244510341629, 2.0265287640767338)]
+    [InlineData(1e6, 50, 690.7767528780017, 4.99987750404235e-05)]
+    [InlineData(1e12, 60, 1657.861266957483, 5.999999999823e-11)]
+    [InlineData(1e16, 60, 2210.4816892742842, 5.999999999999982e-15)]
+    [InlineData(1e20, 60, 2763.1021115928547, 6e-19)]
+    [InlineData(1000, 3, 20.726263339942168, 0.002997004991016967)]
+    [InlineData(5, 0, 0, 0)]
+    [InlineData(0, 0, 0, 0)]
+    [InlineData(0, 2, double.NegativeInfinity, double.NaN)]
+    [InlineData(-0.5, 2, double.NaN, double.NaN)]
+    [InlineData(-0.5, 0, double.NaN, double.NaN)]
+    public void LogRisingPower(double x, double n, double expected, double expectedDerivative)
+    {
+        var length = Vector<double>.Count + 1;
+        double[] xs = [.. Enumerable.Repeat(x, length)];
+        double[] ns = [.. Enumerable.Repeat(n, length)];
+        var actual = new double[length];
+        var derivative = new double[length];
+        SpecialFunctions.LogRisingPower(xs, ns, actual);
+        SpecialFunctions.LogRisingPowerDerivative(xs, ns, derivative);
+
+        Assert.All(actual, value => AssertRelativelyClose(expected, value));
+        Assert.All(derivative, value => AssertRelativelyClose(expectedDerivative, value));
+    }
+
+    [Fact]
+    public void Gamma_functions_handle_the_edges_of_their_range()
+    {
+        double[] x = [0, double.PositiveInfinity, -1.5, double.NaN, 1e-300, 1e300];
+        var logGamma = new double[x.Length];
+        var digamma = new double[x.Length];
+        SpecialFunctions.LogGamma(x, logGamma);
+        SpecialFunctions.Digamma(x, digamma);
+
+        Assert.Equal([double.PositiveInfinity, double.PositiveInfinity, double.NaN, double.NaN], logGamma[..4]);
+        Assert.Equal(1, logGamma[4] / 690.7755278982137, 1e-14);
+        Assert.Equal(1, logGamma[5] / 6.897755278982137e302, 1e-14);
+        Assert.Equal([double.NaN, double.PositiveInfinity, double.NaN, double.NaN], digamma[..4]);
+        Assert.Equal(1, digamma[4] / -1e300, 1e-14);
+        Assert.Equal(1, digamma[5] / 690.7755278982137, 1e-14);
+    }
 
     [Theory]
     [InlineData(1e-18, 1e-18)]
@@ -42,6 +106,12 @@ public class ReferenceValueTests
         new Normal(1.5, 0.7),
         [-1, 1.5, 4.2],
         [-6.939814609674104, -0.5622635892659402, -8.001039099470024]);
+
+    [Fact]
+    public void LogNormal() => AssertLogDensity(
+        new LogNormal(1.5, 0.7),
+        [0.2, 1, 7.5],
+        [-8.818748259773201, -2.858181956612879, -2.847702447117948]);
 
     [Fact]
     public void HalfNormal() => AssertLogDensity(
@@ -61,6 +131,38 @@ public class ReferenceValueTests
         [0, 4, 12],
         [-4.280099327264789, -1.4647330062449155, -14.447673651911234]);
 
+    [Fact]
+    public void BetaBinomial() => AssertLogDensity(
+        new BetaBinomial(12, 0.3, 4.5),
+        [0, 4, 12],
+        [-2.0667954414845324, -2.1634866177775756, -5.832611936741003]);
+
+    /// <summary>The difference from the binomial, -1.4647330062449126, shrinks with the concentration.</summary>
+    [Theory]
+    [InlineData(1e3, -1.4707008847352976)]
+    [InlineData(1e8, -1.4647330662449094)]
+    [InlineData(1e12, -1.4647330062509127)]
+    [InlineData(1e16, -1.4647330062449133)]
+    public void BetaBinomial_becomes_binomial_as_the_concentration_grows(double concentration, double expected)
+    {
+        var logDensity = Assert.IsType<Constant>(new BetaBinomial(12, 0.3, concentration).LogDensity(4));
+
+        // The terms are near 12 log(concentration), or 442 at most, so they round by about 1e-13.
+        Assert.Equal(expected, logDensity.Values[0], 5e-13);
+    }
+
+    [Theory]
+    [InlineData(0.02, 3)]
+    [InlineData(0.6, 40)]
+    public void BetaBinomial_probabilities_add_up_to_1(double mean, double concentration)
+    {
+        double[] counts = [.. Enumerable.Range(0, 101)];
+
+        var logProbabilities = Assert.IsType<Constant>(new BetaBinomial(100, mean, concentration).LogDensity(counts));
+
+        Assert.Equal(1, logProbabilities.Values.ToArray().Sum(Math.Exp), 1e-12);
+    }
+
     /// <summary>The first numbers from state (1, 2, 3, 4), as in the tests of Rust's rand_xoshiro.</summary>
     [Fact]
     public void Xoshiro256PlusPlus()
@@ -71,6 +173,18 @@ public class ReferenceValueTests
         Assert.Equal(58720359UL, random.NextUInt64());
         Assert.Equal(3588806011781223UL, random.NextUInt64());
         Assert.Equal(3591011842654386UL, random.NextUInt64());
+    }
+
+    private static void AssertRelativelyClose(double expected, double actual)
+    {
+        if (double.IsFinite(expected))
+        {
+            Assert.Equal(expected, actual, 1e-14 * Math.Abs(expected));
+        }
+        else
+        {
+            Assert.Equal(expected, actual);
+        }
     }
 
     private static void AssertLogDensity(Distribution distribution, double[] values, double[] expected)

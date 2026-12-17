@@ -36,6 +36,10 @@ public sealed class Model
     public Expr HalfNormal(string name, Expr scale, Dimension? dimension = null) =>
         Parameter(name, new HalfNormal(scale), dimension);
 
+    /// <summary>Adds a positive parameter with a log-normal prior, whose median is e^meanOfLog.</summary>
+    public Expr LogNormal(string name, Expr meanOfLog, Expr sdOfLog, Dimension? dimension = null) =>
+        Parameter(name, new LogNormal(meanOfLog, sdOfLog), dimension);
+
     /// <summary>Adds a parameter between 0 and 1 with a beta prior.</summary>
     public Expr Beta(string name, Expr alpha, Expr beta, Dimension? dimension = null) =>
         Parameter(name, new Beta(alpha, beta), dimension);
@@ -43,6 +47,37 @@ public sealed class Model
     /// <summary>Adds counts of successes in a fixed number of trials.</summary>
     public void Binomial(string name, Constant trials, Expr probability, Constant observed) =>
         Observe(name, new Binomial(trials, probability), observed);
+
+    /// <summary>
+    /// Adds counts of successes whose probability varies, with a given mean, more than binomial counts allow.
+    /// </summary>
+    /// <param name="name">A name for the data.</param>
+    /// <param name="trials">The number of trials behind each count.</param>
+    /// <param name="mean">The average probability of success.</param>
+    /// <param name="concentration">How closely the probabilities gather around the mean. Higher is closer.</param>
+    /// <param name="observed">The counts.</param>
+    public void BetaBinomial(string name, Constant trials, Expr mean, Expr concentration, Constant observed) =>
+        Observe(name, new BetaBinomial(trials, mean, concentration), observed);
+
+    /// <summary>Adds a smooth curve with a Gaussian process prior, centred on zero.</summary>
+    /// <remarks>The weights it samples are recorded as "<paramref name="name"/> weights".</remarks>
+    /// <param name="name">A name for the curve.</param>
+    /// <param name="approximation">The inputs the curve covers, and how finely it can vary.</param>
+    /// <param name="lengthScale">How far apart two inputs must be for the curve to change much between them.</param>
+    /// <param name="amplitude">The prior standard deviation of the curve's height.</param>
+    public GaussianProcess GaussianProcess(string name, Hsgp approximation, Expr lengthScale, Expr amplitude)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(approximation);
+        ArgumentNullException.ThrowIfNull(lengthScale);
+        ArgumentNullException.ThrowIfNull(amplitude);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(lengthScale.Length, 1);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(amplitude.Length, 1);
+
+        // Sampling standard normal weights and scaling them avoids a funnel between the weights and the amplitude.
+        var weights = Normal($"{name} weights", 0, 1, new Dimension("wave", approximation.Waves));
+        return new GaussianProcess(approximation, approximation.WeightScales(lengthScale, amplitude) * weights);
+    }
 
     /// <summary>Adds a parameter to estimate, with <paramref name="prior"/> as its prior distribution.</summary>
     /// <returns>The parameter, for use in the rest of the model.</returns>

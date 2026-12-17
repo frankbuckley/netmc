@@ -52,6 +52,50 @@ public class NutsTests
         Assert.All(statistics, draw => Assert.True(draw.LeapfrogSteps * draw.StepSize < 4 * Math.PI));
     }
 
+    /// <summary>
+    /// Starts from exact draws of Neal's funnel and takes a few steps too long for its neck. A correct sampler leaves
+    /// the distribution of the draws unchanged, however many trajectories diverge.
+    /// </summary>
+    [Fact]
+    public void Draws_keep_the_exact_distribution_even_when_trajectories_diverge()
+    {
+        const int Repeats = 40_000;
+        var random = new RandomSource(seed: 1, stream: 0);
+        var nuts = new Nuts(new Funnel(), random, maxTreeDepth: 10) { StepSize = 0.8 };
+        var divergences = 0;
+        var changes = new double[3][];
+
+        for (var i = 0; i < changes.Length; i++)
+        {
+            changes[i] = new double[Repeats];
+        }
+
+        for (var repeat = 0; repeat < Repeats; repeat++)
+        {
+            var logVariance = 3 * random.NextNormal();
+            var sd = Math.Exp(logVariance / 2);
+            double[] start = [logVariance, sd * random.NextNormal(), sd * random.NextNormal(), sd * random.NextNormal()];
+            var point = nuts.PointAt(start);
+
+            for (var draw = 0; draw < 3; draw++)
+            {
+                (point, var statistics) = nuts.Next(point);
+                divergences += statistics.Diverged ? 1 : 0;
+            }
+
+            changes[0][repeat] = point.Position[0] - start[0];
+            changes[1][repeat] = (point.Position[0] * point.Position[0]) - (start[0] * start[0]);
+            changes[2][repeat] = Funnel.SquaredDistance(point.Position) - Funnel.SquaredDistance(start);
+        }
+
+        Assert.InRange(divergences, Repeats / 4, Repeats);
+        Assert.All(changes, change =>
+        {
+            var standardError = Math.Sqrt(Statistics.Variance(change) / Repeats);
+            Assert.Equal(0, change.Average(), 4 * standardError);
+        });
+    }
+
     private static (Nuts Nuts, PhasePoint Start) Start()
     {
         var nuts = new Nuts(new IndependentNormals(), new RandomSource(1, 0), maxTreeDepth: 10)
@@ -60,6 +104,30 @@ public class NutsTests
         };
 
         return (nuts, nuts.PointAt([0.5, -0.2, 2]) with { Momentum = [1, -2, 0.3] });
+    }
+
+    /// <summary>The first element is normal with sd 3, and is the log variance of the other three.</summary>
+    private sealed class Funnel : ILogDensity
+    {
+        public int Dimension => 4;
+
+        /// <summary>The squared distance of the last three elements from zero, in standard deviations.</summary>
+        public static double SquaredDistance(ReadOnlySpan<double> position) =>
+            ((position[1] * position[1]) + (position[2] * position[2]) + (position[3] * position[3]))
+            * Math.Exp(-position[0]);
+
+        public double Evaluate(ReadOnlySpan<double> position, Span<double> gradient)
+        {
+            var squaredDistance = SquaredDistance(position);
+            gradient[0] = (-position[0] / 9) - 1.5 + (0.5 * squaredDistance);
+
+            for (var i = 1; i < position.Length; i++)
+            {
+                gradient[i] = -position[i] * Math.Exp(-position[0]);
+            }
+
+            return (-position[0] * position[0] / 18) - (1.5 * position[0]) - (0.5 * squaredDistance);
+        }
     }
 
     private sealed class IndependentNormals : ILogDensity

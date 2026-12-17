@@ -36,6 +36,9 @@ Console.WriteLine(model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept:
 It prints a row for each quantity, with its mean, standard deviation, 5% and 95% quantiles, effective sample size and
 R-hat.
 
+[samples/GrowthCurve](samples/GrowthCurve/Program.cs) is a larger model. It uses a Gaussian process to estimate how
+test scores grow with age.
+
 ## Build and test
 
 Install the .NET 11 SDK, then run:

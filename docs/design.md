@@ -11,6 +11,10 @@ likelihood.
 Expressions are scalars or vectors. A scalar broadcasts against a vector, and `effect[group]` gives each observation
 the value of its group.
 
+An unknown smooth curve is an expression too. [`Hsgp`](../src/NetMC/GaussianProcess.cs) approximates a Gaussian process
+by a weighted sum of fixed sine waves. The sampler sees only the weights, and each weight's prior says how much the
+curve can wiggle at that frequency.
+
 ## 2. Every parameter gets an unbounded scale
 
 NUTS moves through all real numbers, but a standard deviation must be positive and a probability cannot exceed 1. The
@@ -53,8 +57,10 @@ A faulty sampler usually still produces plausible numbers, so the tests compare 
 | Derivatives | Finite differences |
 | Densities and special functions | SciPy and Python's `math` module |
 | Posteriors | Exact answers, for models that have them |
+| Gaussian processes | The exact kernel, and exact regression calculated in NumPy |
 | R-hat and effective sample size | ArviZ, and the theory for correlated sequences |
 | The simulation | Reversibility, and the expected change in error with step size |
+| NUTS | Exact draws of a difficult distribution, which its steps must leave unchanged |
 
 When you add an operation, add it to `GradientTests`. When you add a distribution, add reference values and, if it can
 be a prior, a test that samples it without data.

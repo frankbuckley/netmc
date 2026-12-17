@@ -39,10 +39,13 @@ public class SamplingTests
     {
         var model = new Model();
         model.HalfNormal("scale", 3);
+        model.LogNormal("concentration", Math.Log(20), 0.5);
         model.Beta("probability", 2, 5);
         var posterior = model.Sample(draws: 2000, seed: 3);
 
         AssertPosterior(posterior["scale"], 3 * Math.Sqrt(2 / Math.PI), 3 * Math.Sqrt(1 - (2 / Math.PI)));
+        var mean = 20 * Math.Exp(0.125);
+        AssertPosterior(posterior["concentration"], mean, mean * Math.Sqrt(Math.Exp(0.25) - 1));
         AssertPosterior(posterior["probability"], 2.0 / 7, Math.Sqrt(10.0 / (49 * 8)));
     }
 
@@ -169,7 +172,7 @@ public class SamplingTests
             () => model.Sample(cancellationToken: new CancellationToken(canceled: true)));
     }
 
-    private static void AssertPosterior(PosteriorVariable variable, double mean, double sd, int element = 0)
+    internal static void AssertPosterior(PosteriorVariable variable, double mean, double sd, int element = 0)
     {
         var summary = variable.Summary(element);
         var standardError = sd / Math.Sqrt(summary.EffectiveSampleSize);

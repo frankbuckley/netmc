@@ -11,21 +11,19 @@ public static class Functions
     /// The logarithms of <see cref="Exp"/> and <see cref="Sigmoid"/> are rewritten. Calculated directly, the inner
     /// function can round to zero, which would turn a usable log density into an infinity.
     /// </remarks>
-    public static Expr Log(Expr x) => Checked(x) switch
-    {
-        ExpExpr exp => exp.Inputs[0],
-        SigmoidExpr sigmoid => LogSigmoid(sigmoid.Inputs[0]),
-        _ => Fold(new LogExpr(x)),
-    };
+    public static Expr Log(Expr x) => RewriteLog(Checked(x)) ?? Fold(new LogExpr(x));
 
     /// <summary>log(1 - x) for each element, accurate when x is near zero.</summary>
     /// <remarks>When x is a <see cref="Sigmoid"/>, this uses 1 - sigmoid(u) = sigmoid(-u).</remarks>
-    public static Expr LogOneMinus(Expr x) => Checked(x) is SigmoidExpr sigmoid
-        ? LogSigmoid(-sigmoid.Inputs[0])
-        : Fold(new LogOneMinusExpr(x));
+    public static Expr LogOneMinus(Expr x) =>
+        Rewrite<SigmoidExpr>(Checked(x), static u => LogSigmoid(-u)) ?? Fold(new LogOneMinusExpr(x));
 
     /// <summary>The inverse logit, 1 / (1 + e^-x), which maps any number to a probability.</summary>
     public static Expr Sigmoid(Expr x) => Fold(new SigmoidExpr(Checked(x)));
+
+    /// <summary>The log odds, log(x / (1 - x)), which maps a probability to any number. It undoes <see cref="Sigmoid"/>.</summary>
+    public static Expr Logit(Expr x) =>
+        Rewrite<SigmoidExpr>(Checked(x), static u => u) ?? (Log(x) - LogOneMinus(x));
 
     /// <summary>The logarithm of <see cref="Sigmoid"/>.</summary>
     public static Expr LogSigmoid(Expr x) => Fold(new LogSigmoidExpr(Checked(x)));
@@ -39,13 +37,67 @@ public static class Functions
     /// <summary>The sum of the elements.</summary>
     public static Expr Sum(Expr x) => Checked(x).Length == 1 ? x : Fold(new SumExpr(x));
 
+    /// <summary>
+    /// The matrix product: for each row, the sum of its numbers multiplied by the elements of <paramref name="vector"/>.
+    /// </summary>
+    public static Expr Dot(Matrix matrix, Expr vector) => Fold(new DotExpr(matrix, Checked(vector)));
+
+    /// <summary>
+    /// 1 - x for each element. When x is a <see cref="Sigmoid"/>, this does not round to zero as x approaches 1.
+    /// </summary>
+    internal static Expr OneMinus(Expr x) =>
+        Rewrite<SigmoidExpr>(Checked(x), static u => Sigmoid(-u)) ?? (1 - x);
+
+    /// <summary>
+    /// The logarithm of x to the power n. When n is 0 it is 0, even if x has rounded to 0: log(x) alone would then be
+    /// infinite, and 0 times infinity is not a number.
+    /// </summary>
+    internal static Expr LogPower(Expr x, Expr n)
+    {
+        if (RewriteLog(Checked(x)) is { } log)
+        {
+            return n * log;
+        }
+
+        var length = BroadcastLength(x, n);
+        return Fold(new LogPowerExpr(Broadcast(x, length), Broadcast(n, length)));
+    }
+
+    /// <summary>
+    /// The logarithm of the rising power x (x + 1) ... (x + n - 1), which is log Γ(x + n) - log Γ(x). When x is large,
+    /// subtracting those two would leave little but their rounding errors.
+    /// </summary>
+    internal static Expr LogRisingPower(Expr x, Expr n)
+    {
+        var length = BroadcastLength(Checked(x), Checked(n));
+        return Fold(new LogRisingPowerExpr(Broadcast(x, length), Broadcast(n, length)));
+    }
+
     internal static Expr Add(Expr left, Expr right) => Fold(new AddExpr(Checked(left), Checked(right)));
 
     internal static Expr Multiply(Expr left, Expr right) => Fold(new MultiplyExpr(Checked(left), Checked(right)));
 
     internal static Expr Reciprocal(Expr x) => Fold(new ReciprocalExpr(Checked(x)));
 
-    internal static Expr Gather(Expr source, ReadOnlySpan<int> indices) => Fold(new GatherExpr(source, indices));
+    internal static Expr Gather(Expr source, ReadOnlySpan<int> indices)
+    {
+        var gather = new GatherExpr(source, indices);
+
+        if (source is not GatherExpr inner)
+        {
+            return Fold(gather);
+        }
+
+        // An index into an index is a single index into the original.
+        var combined = new int[indices.Length];
+
+        for (var i = 0; i < combined.Length; i++)
+        {
+            combined[i] = inner.Indices[indices[i]];
+        }
+
+        return new GatherExpr(inner.Inputs[0], combined);
+    }
 
     /// <summary>The length of an expression over inputs of these lengths.</summary>
     internal static int BroadcastLength(params ReadOnlySpan<Expr> inputs)
@@ -69,6 +121,35 @@ public static class Functions
         }
 
         return length;
+    }
+
+    /// <summary>Repeats a scalar to fill a vector.</summary>
+    private static Expr Broadcast(Expr x, int length) => x.Length == length ? x : Gather(x, new int[length]);
+
+    private static Expr? RewriteLog(Expr x) =>
+        Rewrite<ExpExpr>(x, static u => u) ?? Rewrite<SigmoidExpr>(x, LogSigmoid);
+
+    /// <summary>
+    /// If x is <typeparamref name="TFunction"/> of some u, or elements picked from it by an index, returns
+    /// <paramref name="rewrite"/> of u in its place. Otherwise returns null.
+    /// </summary>
+    private static Expr? Rewrite<TFunction>(Expr x, Func<Expr, Expr> rewrite)
+        where TFunction : Expr
+    {
+        if (x is TFunction function)
+        {
+            return rewrite(function.Inputs[0]);
+        }
+
+        if (x is GatherExpr gather && gather.Inputs[0] is TFunction source)
+        {
+            // Indexing before or after gives the same result. Choose the order that rewrites fewer elements.
+            return gather.Length < source.Length
+                ? rewrite(Gather(source.Inputs[0], gather.Indices))
+                : Gather(rewrite(source.Inputs[0]), gather.Indices);
+        }
+
+        return null;
     }
 
     /// <summary>Calculates an expression of constants now, so that the sampler does not repeat it.</summary>
