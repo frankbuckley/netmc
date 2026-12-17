@@ -1,0 +1,60 @@
+# Design
+
+This guide follows a model from its definition to its draws. Read the code in the same order.
+
+## 1. A model records a graph
+
+`model.Normal("mean", 0, 10)` returns an [`Expr`](../src/NetMC/Graph/Expr.cs), not a number. Arithmetic on expressions
+creates more expressions, so a model becomes a graph that ends in one number: the log of the prior times the
+likelihood.
+
+Expressions are scalars or vectors. A scalar broadcasts against a vector, and `effect[group]` gives each observation
+the value of its group.
+
+## 2. Every parameter gets an unbounded scale
+
+NUTS moves through all real numbers, but a standard deviation must be positive and a probability cannot exceed 1. The
+sampler therefore works with the logarithm of one and the logit of the other.
+[`Transform`](../src/NetMC/Distributions/Transform.cs) converts between the scales. It adds the log Jacobian to the
+density to correct for the change.
+
+## 3. One backward pass gives the gradient
+
+NUTS needs the gradient of the log density at every step.
+[`GraphEvaluator`](../src/NetMC/Graph/GraphEvaluator.cs) calculates the graph forwards, then applies the chain rule
+backwards from the result. That gives the derivative for every parameter in one pass.
+
+[`Operations.cs`](../src/NetMC/Graph/Operations.cs) holds the only derivatives in the library. A distribution is
+written as a formula, so it needs no derivative of its own.
+
+## 4. NUTS explores the posterior
+
+[`Nuts`](../src/NetMC/Sampling/Nuts.cs) simulates a particle moving over the log density and stops when its path starts
+to turn back. It knows nothing about models. Anything that implements
+[`ILogDensity`](../src/NetMC/Sampling/ILogDensity.cs) can be sampled.
+
+[`Adaptation.cs`](../src/NetMC/Sampling/Adaptation.cs) tunes it during warm-up, using Stan's schedule. It estimates each
+parameter's scale and sets the step size. [`Sampler`](../src/NetMC/Sampling/Sampler.cs) runs the chains in parallel.
+
+## 5. Diagnostics say whether to trust the draws
+
+Check three things in the results:
+
+- **Divergences** should be zero. If not, raise `targetAccept` or rewrite the model.
+- **R-hat** compares chains that started in different places. It should be below about 1.01.
+- **Effective sample size** says how many independent draws the sample is worth. Aim for at least 400.
+
+## How it is tested
+
+A faulty sampler usually still produces plausible numbers, so the tests compare it with known answers:
+
+| What | Compared with |
+| --- | --- |
+| Derivatives | Finite differences |
+| Densities and special functions | SciPy and Python's `math` module |
+| Posteriors | Exact answers, for models that have them |
+| R-hat and effective sample size | ArviZ, and the theory for correlated sequences |
+| The simulation | Reversibility, and the expected change in error with step size |
+
+When you add an operation, add it to `GradientTests`. When you add a distribution, add reference values and, if it can
+be a prior, a test that samples it without data.

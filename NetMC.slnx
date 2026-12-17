@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NetMC/NetMC.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/NetMC.Tests/NetMC.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/QuickStart/QuickStart.csproj" />
+  </Folder>
+</Solution>
