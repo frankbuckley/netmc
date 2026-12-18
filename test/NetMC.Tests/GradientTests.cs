@@ -161,6 +161,23 @@ public class GradientTests
     }
 
     [Theory]
+    [InlineData(-800)]
+    [InlineData(800)]
+    public void A_beta_binomial_rare_event_keeps_its_log_probability_and_slope(double logit)
+    {
+        // For two trials with concentration 5, P(one success) = (5/3) p (1 - p).
+        var parameter = new ParameterExpr(0, 1);
+        var evaluator = new GraphEvaluator(new BetaBinomial(2, Sigmoid(parameter), 5).LogDensity(1));
+        var gradient = new double[1];
+
+        evaluator.Forward([logit]);
+        evaluator.Backward(gradient);
+
+        Assert.Equal(Math.Log(5.0 / 3) - Math.Abs(logit), evaluator.Value(0)[0], 1e-12);
+        Assert.Equal(-Math.Sign(logit), gradient[0], 1e-12);
+    }
+
+    [Theory]
     [InlineData(-50)]
     [InlineData(50)]
     public void Beta_binomial_stays_finite_when_the_mean_rounds_to_0_or_1(double logit)

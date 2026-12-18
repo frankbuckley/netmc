@@ -78,6 +78,27 @@ public static class Functions
         return Fold(new LogRisingPowerExpr(Broadcast(x, length), Broadcast(n, length)));
     }
 
+    /// <summary>The log of the rising power of x times y, when x can round to zero.</summary>
+    internal static Expr LogRisingPowerOfProduct(Expr x, Expr y, Expr n)
+    {
+        var product = x * y;
+        if (n is not Constant counts || RewriteLog(x) is not { } logX)
+        {
+            return LogRisingPower(product, n);
+        }
+
+        // Only the first factor can underflow. Take its log before multiplying and start the remaining
+        // product at 1 + xy. An observed count of zero has no first factor.
+        var first = new double[counts.Length];
+        for (var i = 0; i < first.Length; i++)
+        {
+            first[i] = counts.Values[i] > 0 ? 1 : 0;
+        }
+
+        Expr present = first;
+        return new LogPowerFromLogExpr(logX + Log(y), present) + LogRisingPower(1 + product, n - present);
+    }
+
     internal static Expr Add(Expr left, Expr right) => Fold(new AddExpr(Checked(left), Checked(right)));
 
     internal static Expr Multiply(Expr left, Expr right) => Fold(new MultiplyExpr(Checked(left), Checked(right)));

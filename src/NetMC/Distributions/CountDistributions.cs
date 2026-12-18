@@ -42,15 +42,11 @@ public sealed class BetaBinomial(Constant trials, Expr mean, Expr concentration)
     public override Support Support => Support.Count;
 
     /// <inheritdoc/>
-    public override Expr LogDensity(Expr value)
-    {
-        var alpha = mean * concentration;
-        var beta = OneMinus(mean) * concentration;
-
-        return Trials.LogWays(trials, value)
-            + LogRisingPower(alpha, value) + LogRisingPower(beta, trials - value)
-            - LogRisingPower(concentration, trials);
-    }
+    public override Expr LogDensity(Expr value) =>
+        Trials.LogWays(trials, value)
+        + LogRisingPowerOfProduct(mean, concentration, value)
+        + LogRisingPowerOfProduct(OneMinus(mean), concentration, trials - value)
+        - LogRisingPower(concentration, trials);
 
     internal override void CheckObserved(Constant observed)
     {
