@@ -6,8 +6,8 @@ namespace NetMC;
 
 /// <summary>Draws from a posterior distribution, with checks on how well the sampler worked.</summary>
 /// <remarks>
-/// Draws from <see cref="Model.Sample"/> all count the same. Draws from <see cref="Model.Update"/> have weights, and
-/// every estimate here allows for them.
+/// Draws from <see cref="Model.Sample"/> all count the same. An update with data assigns weights. Summaries use
+/// those weights automatically. Pair raw draws with <see cref="Weights"/> when calculating your own estimates.
 /// </remarks>
 public sealed class Posterior
 {
@@ -44,7 +44,8 @@ public sealed class Posterior
     }
 
     /// <summary>
-    /// The seed that reproduces these draws from the same model and settings. An update also needs the same fit.
+    /// The seed used to generate these draws. Repeating a run also requires the same model, settings and numerical
+    /// environment. An update needs the same fit.
     /// </summary>
     public ulong Seed { get; }
 
@@ -88,7 +89,8 @@ public sealed class Posterior
         return Load(stream);
     }
 
-    /// <summary>Reads draws that <see cref="Save(Stream)"/> wrote.</summary>
+    /// <summary>Reads draws that <see cref="Save(Stream)"/> wrote. The stream stays open.</summary>
+    /// <remarks>Loading materialises the arrays in memory. Limit the size of untrusted inputs before loading.</remarks>
     /// <exception cref="InvalidDataException">The stream does not hold draws that this version can read.</exception>
     public static Posterior Load(Stream stream) => SavedDraws.Read(stream);
 

@@ -28,14 +28,17 @@ NUTS needs the gradient of the log density at every step.
 [`GraphEvaluator`](../src/NetMC/Graph/GraphEvaluator.cs) calculates the graph forwards, then applies the chain rule
 backwards from the result. That gives the derivative for every parameter in one pass.
 
-[`Operations.cs`](../src/NetMC/Graph/Operations.cs) holds the only derivatives in the library. A distribution is
-written as a formula, so it needs no derivative of its own.
+[`Operations.cs`](../src/NetMC/Graph/Operations.cs) implements the chain rule for each operation. It uses
+[`SpecialFunctions`](../src/NetMC/Graph/SpecialFunctions.cs) for functions such as the derivative of log gamma.
+A distribution is written as a formula, so it needs no derivative of its own.
 
 ## 4. NUTS explores the posterior
 
 [`Nuts`](../src/NetMC/Sampling/Nuts.cs) simulates a particle moving over the log density and stops when its path starts
 to turn back. It knows nothing about models. Anything that implements
-[`ILogDensity`](../src/NetMC/Sampling/ILogDensity.cs) can be sampled.
+[`ILogDensity`](../src/NetMC/Sampling/ILogDensity.cs) can serve as its target. The public entry point is
+`Model.Sample`. See [Hoffman and Gelman (2014)](https://jmlr.org/papers/v15/hoffman14a.html) for the original
+algorithm and [Betancourt (2017)](https://arxiv.org/abs/1701.02434) for multinomial sampling along a trajectory.
 
 [`Adaptation.cs`](../src/NetMC/Sampling/Adaptation.cs) tunes it during warm-up, using Stan's schedule. It estimates each
 parameter's scale and sets the step size. [`Sampler`](../src/NetMC/Sampling/Sampler.cs) runs the chains in parallel.
@@ -44,9 +47,14 @@ parameter's scale and sets the step size. [`Sampler`](../src/NetMC/Sampling/Samp
 
 Check three things in the results:
 
-- **Divergences** should be zero. If not, raise `targetAccept` or rewrite the model.
-- **R-hat** compares chains that started in different places. It should be below about 1.01.
-- **Effective sample size** says how many independent draws the sample is worth. Aim for at least 400.
+- **Divergences** should be zero. If there are any, raise `targetAccept` or rewrite the model.
+- **Split R-hat** compares variation within and between half-chains. Aim for values below about 1.01.
+- **Effective sample size** estimates how many independent draws would give a mean as precise. Aim for at least 400
+  and check whether the resulting uncertainty is small enough for your question.
+
+NetMC uses the raw draws for these diagnostics. A constant quantity or a chain with fewer than four draws gives
+undefined diagnostics (`NaN`). Weighted summaries omit R-hat. Their effective sample size accounts for both the
+weights and correlation between draws. Divergences and sampler statistics always refer to the original fit.
 
 ## 6. An update reuses the draws
 
@@ -55,26 +63,27 @@ starts a model from it. In that model, `Fitted("spread")` stands for a value the
 one the fit did not have, such as the level of a child who joined later. The expressions of the fitted model belong to
 that model, so the new one rejects them.
 
-[`Reweighting`](../src/NetMC/Sampling/Reweighting.cs) then goes through the fit's draws. For each one it draws the new
-parameters from their priors, and gives the result a weight: the probability of the new data. This is importance
-sampling. It needs no gradient and no warm-up, so it takes milliseconds.
+[`Reweighting`](../src/NetMC/Sampling/Reweighting.cs) draws new parameters from their priors conditional on each
+fitted draw. It multiplies the existing weight by the likelihood of the new data. This is importance sampling.
+It needs no gradient or warm-up.
 
-The new parameters must be independent of the fit's draws. Each update therefore takes random numbers that neither the
-fit nor an earlier update used, even when they all have the same seed.
+The new parameters can depend on fitted values. For instance, the fitted spread can set the standard deviation
+of a new member's level. The random numbers used to draw that level must be independent of those used in the fit.
+Each chain and each successive update gets a separate stream, even when they all use the same seed.
 
 The weights carry the new information, so every estimate in [`Posterior`](../src/NetMC/Posterior.cs) allows for them.
 They also change what the population values mean: a weighted draw of the spread has learned from the new member too.
 
-An update is exact as the number of draws grows. With the draws you have, check the effective sample size. It falls
-as the new data rules out more draws, and a low value means that a few draws carry most of the weight. Fit again when
-that happens.
+Increasing `drawsEach` gives more draws of the new parameters for each fitted draw. It cannot recover regions the
+fit missed. Check the effective sample size for each estimate and fit again if too few fitted draws carry the weight.
 
-`Save` and `Load` keep draws in a JSON file between the fit and the update. `Keep` drops the variables that an update
-does not need.
+`Save` and `Load` keep draws in a JSON file between the fit and the update. `Keep` drops unwanted variables but
+retains weights, sampler statistics and the seed. Treat the file as sensitive if the data is sensitive. Loading
+materialises the arrays in memory, so limit the size of files received from elsewhere before loading them.
 
-A fitted curve is the weights of its sine waves, and the weights mean nothing without the interval that the waves
-span. The draws keep the interval with the weights, in memory and in the file. `FittedGaussianProcess` then gives a
-later model the fit's own curve, and no program has to state the interval twice.
+The fitted curve stores the interval of its sine waves and the coefficients that had standard normal priors.
+To reconstruct the same curve with `FittedGaussianProcess`, supply the original length scale and amplitude. Keep
+their draws too if the fit estimated them.
 
 ## How it is tested
 

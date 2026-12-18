@@ -7,7 +7,8 @@ namespace NetMC;
 /// <param name="Length">The number of elements along it.</param>
 public sealed record Dimension(string Name, int Length);
 
-/// <summary>A Bayesian model: parameters with priors, and the data observed.</summary>
+/// <summary>A Bayesian model with priors for its parameters and distributions for the observed data.</summary>
+/// <remarks>Use unique, nonblank variable names without control characters.</remarks>
 /// <example>
 /// <code>
 /// var model = new Model();
@@ -102,8 +103,8 @@ public sealed class Model
     /// </remarks>
     /// <param name="name">A name for the curve.</param>
     /// <param name="approximation">The inputs the curve covers, and how finely it can vary.</param>
-    /// <param name="lengthScale">How far apart two inputs must be for the curve to change much between them.</param>
-    /// <param name="amplitude">The prior standard deviation of the curve's height.</param>
+    /// <param name="lengthScale">The positive distance over which the curve changes appreciably.</param>
+    /// <param name="amplitude">The non-negative prior standard deviation of the curve's height.</param>
     public GaussianProcess GaussianProcess(string name, Hsgp approximation, Expr lengthScale, Expr amplitude)
     {
         CheckCurve(name, lengthScale, amplitude);
@@ -261,13 +262,13 @@ public sealed class Model
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Each draw of the fit is given a weight: the probability it gives the new data. A new parameter is drawn from its
-    /// prior. The answer approaches the one from fitting everything together as the number of draws grows.
+    /// For each fitted draw, draw any new parameters from their conditional priors and multiply the existing weight
+    /// by the likelihood of the new data.
     /// </para>
     /// <para>
-    /// An update takes milliseconds, but it suits only data that says little compared with the fit, such as the scores
-    /// of one more person. Check the effective sample size in the result as you would after sampling. If it is low,
-    /// raise <paramref name="drawsEach"/>, or fit again with the new data.
+    /// Check the effective sample size for each estimate. Raising <paramref name="drawsEach"/> explores the new
+    /// parameters more thoroughly. If the fitted draws poorly cover the values favoured by the new data, fit again
+    /// with all the data.
     /// </para>
     /// </remarks>
     /// <param name="drawsEach">

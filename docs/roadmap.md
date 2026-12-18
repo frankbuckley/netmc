@@ -9,8 +9,8 @@ are in the proposed order.
    Dirichlet-multinomial.
 3. **Automated checks.** Add prior and posterior prediction, PSIS-LOO, rank-normalised diagnostics, simulation-based
    calibration, and export to ArviZ.
-4. **Updates that last.** An update loses draws each time data rules some out, so a long series of updates ends with
-   too few. Smooth the weights and report the PSIS diagnostic. When it says the draws are too few, resample them and
+4. **Updates that last.** Successive updates can concentrate nearly all the weight on a few draws.
+   Smooth the weights and report the PSIS diagnostic. When too few draws carry the weight, resample them and
    move each with a few NUTS steps, as [Chopin (2002)](https://doi.org/10.1093/biomet/89.3.539) describes.
 5. **Exact Gaussian processes.**
 
@@ -20,6 +20,7 @@ Measure before changing anything. Likely improvements, with the simplest first:
 
 - Evaluate long vectors in blocks that fit in the processor's cache.
 - Reuse the arrays that NUTS creates for each step. They matter most when the model itself is cheap to evaluate.
+- Estimate autocorrelations with an FFT when highly correlated chains require many lags.
 - Use vector instructions for the logarithms that still loop over one element at a time.
 - Estimate parameter scales from gradients as well as draws, as [nutpie](https://github.com/pymc-devs/nutpie) does.
 - Compile a model's graph into a single loop.

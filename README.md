@@ -1,9 +1,8 @@
 # netmc
 
-A personal project to better understand MCMC sampling by implementing in C#.
-
-You describe a Bayesian model in C#, and NetMC draws from its posterior with the No-U-Turn Sampler (NUTS). The style
-follows [PyMC](https://www.pymc.io).
+NetMC is a personal project for learning how Markov chain Monte Carlo (MCMC) works. You describe a Bayesian model
+in C#, and NetMC draws from its posterior with the No-U-Turn Sampler (NUTS). The style follows
+[PyMC](https://www.pymc.io).
 
 > [!NOTE]
 > This is an early experiment. Its API will change, and it supports only a few distributions.
@@ -30,7 +29,8 @@ var rate = model.Deterministic("rate", Sigmoid(average + (spread * deviation)));
 
 model.Binomial("successes", trials, rate, observed: successes);
 
-Console.WriteLine(model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.95, seed: 1));
+var posterior = model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.95, seed: 1);
+Console.WriteLine(posterior);
 ```
 
 It prints a row for each quantity, with its mean, standard deviation, 5% and 95% quantiles, effective sample size and
@@ -45,8 +45,6 @@ Suppose a ninth group reports 3 successes in 20 trials. A second model takes `av
 the fit, and adds only what is new:
 
 ```csharp
-var posterior = model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.95, seed: 1);
-
 var ninth = new Model(posterior);
 var itsDeviation = ninth.Normal("deviation", 0, 1);
 var itsRate = ninth.Deterministic(
@@ -57,9 +55,10 @@ ninth.Binomial("successes", 20, itsRate, observed: 3);
 Console.WriteLine(ninth.Update(seed: 1));
 ```
 
-`Update` does not run NUTS. It draws the new group's deviation from its prior and weights each draw by the probability
-it gives the new data, which takes milliseconds. The effective sample size says how far to trust the result: it falls
-as the new data rules out more of the draws.
+`Update` draws the new group's deviation from its prior and weights each draw by the likelihood of the new data.
+The summary uses those weights. If you work with the raw draws, pair them with `Weights()` in the same order.
+Check the effective sample size for each estimate. If just a few draws carry most of the weight, fit again with
+all the data.
 
 `posterior.Save` and `Posterior.Load` keep draws in a file, so the program that updates need not be the one that
 fitted. [samples/Updating](samples/Updating/Program.cs) follows a child through three tests, and compares the result

@@ -32,7 +32,7 @@ var departure = model.GaussianProcess(
 var concentration = model.LogNormal("concentration", Math.Log(10), 1);
 model.BetaBinomial("score", Questions, Curve(ages), concentration, observed: scores);
 
-// The same curve at ages of our choosing. Calculated from the draws, it does not slow the sampler down.
+// The sampler evaluates this prediction only at the positions it keeps.
 double[] reportAges = [24, 36, 48, 60, 72, 84, 96];
 model.Deterministic("curve", Questions * Curve(reportAges));
 
@@ -48,10 +48,11 @@ for (var i = 0; i < reportAges.Length; i++)
         + $"   {estimate.Lower:F1} to {estimate.Upper:F1}");
 }
 
+var summaries = posterior.Summary();
 Console.WriteLine();
 Console.WriteLine(
-    $"{posterior.Divergences} divergences, highest R-hat {posterior.Summary().Max(row => row.RHat):F3}, "
-    + $"lowest effective sample size {posterior.Summary().Min(row => row.EffectiveSampleSize):F0}");
+    $"{posterior.Divergences} divergences, highest R-hat {summaries.Max(row => row.RHat):F3}, "
+    + $"lowest effective sample size {summaries.Min(row => row.EffectiveSampleSize):F0}");
 
 Expr Curve(double[] at) => Sigmoid(intercept + (slope * at) + departure.At(at));
 

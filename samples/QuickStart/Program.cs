@@ -15,12 +15,12 @@ var group = new Dimension("group", trials.Length);
 var average = model.Normal("average", 0, 1.5);
 var spread = model.HalfNormal("spread", 1);
 
-// Sampling a standard deviation for each group, rather than its effect, avoids a shape that NUTS explores badly.
+// Each group gets a standard normal deviation. Multiplying by the shared spread gives its effect on the log odds.
+// This non-centred parameterisation helps NUTS when the spread is small.
 var deviation = model.Normal("deviation", 0, 1, group);
 var rate = model.Deterministic("rate", Sigmoid(average + (spread * deviation)));
 
 model.Binomial("successes", trials, rate, observed: successes);
 
-// The default target of 0.8 often gives a few divergences here, where the spread is small and the posterior narrows.
-// Shorter steps get through it.
+// A higher target acceptance probability favours smaller steps and can reduce divergences.
 Console.WriteLine(model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.95, seed: 1));

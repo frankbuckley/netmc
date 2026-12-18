@@ -15,9 +15,8 @@ internal sealed record NewParameter(string Name, ParameterExpr Value, Distributi
 /// prior gives the second. Weighting every draw by the probability it gives the new data supplies the third.
 /// </para>
 /// <para>
-/// The result is exact as the number of draws grows. With a fixed number, it is reliable while the new data says
-/// little compared with what the draws already cover. Data that rules out most draws leaves a few with nearly all
-/// the weight, and the effective sample size shows it. Chopin (2002), https://doi.org/10.1093/biomet/89.3.539,
+/// The fit must cover the values that the new data favours. When a few draws carry nearly all the weight, check
+/// the effective sample size for each estimate. Chopin (2002), https://doi.org/10.1093/biomet/89.3.539,
 /// describes how to move the draws when that happens. NetMC does not do that yet, so fit again instead.
 /// </para>
 /// </remarks>
@@ -75,7 +74,7 @@ internal static class Reweighting
 
         // A fit numbers the random sequences of its chains from zero. Each update numbers its own from a point that
         // no chain of an earlier step can reach. The same seed can then be given to the fit and to every update: a
-        // new parameter drawn from numbers that helped to make the fit's draws would not be independent of them.
+        // new parameter can depend on fitted values, but needs independent random numbers.
         static ulong FirstStream(int updates) => (ulong)updates << 32;
 
         double[] RunChain(int chain, RandomSource random)
