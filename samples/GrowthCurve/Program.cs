@@ -36,7 +36,8 @@ model.BetaBinomial("score", Questions, Curve(ages), concentration, observed: sco
 double[] reportAges = [24, 36, 48, 60, 72, 84, 96];
 model.Deterministic("curve", Questions * Curve(reportAges));
 
-var posterior = model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.95, seed: 1);
+// A target of 0.95 can still give divergences here. Smaller steps cost more evaluations per draw.
+var posterior = model.Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.99, seed: 1);
 
 Console.WriteLine("  age   true score   estimate   90% interval");
 
