@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace NetMC.Tests;
 
@@ -16,10 +17,12 @@ public class SavedDrawsTests
     [Fact]
     public void Weights_are_the_same_after_saving_and_loading()
     {
-        // A fitted probability of exactly 1 rules out 3 successes in 10, so that draw has no weight at all.
-        var probabilities = UpdateTests.Fit(static random => Math.Min(1, 1.2 * random.NextDouble()), draws: 50);
+        // Large positive log odds round the probability to 1, which rules out a failure.
+        var prior = new Model();
+        prior.Deterministic("m", Functions.Sigmoid(100 * prior.Normal("x", 0, 1)));
+        var probabilities = prior.Sample(draws: 50, tune: 40, chains: 2, seed: 4);
         var model = new Model(probabilities);
-        model.Binomial("successes", 10, model.Deterministic("m", model.Fitted("m")), observed: 3);
+        model.Binomial("successes", 1, model.Deterministic("m", model.Fitted("m")), observed: 0);
         var updated = model.Update(seed: 3);
 
         Assert.Contains(0, updated.Weights());
@@ -187,11 +190,16 @@ public class SavedDrawsTests
     /// <summary>Each change makes a file whose parts no longer fit together.</summary>
     [Theory]
     [InlineData("\"format\":1", "\"format\":2")]
+    [InlineData("\"seed\":4,", "")]
+    [InlineData("\"updates\":0,", "")]
+    [InlineData("\"updates\":0", "\"updates\":0,\"updates\":1")]
+    [InlineData("\"logWeights\":null", "\"logWeight\":null")]
     [InlineData("\"updates\":0", "\"updates\":-1")]
     [InlineData("\"length\":2", "\"length\":3")]
     [InlineData("\"length\":2", "\"length\":0")]
     [InlineData("\"name\":\"total\"", "\"name\":\"x\"")]
     [InlineData("\"name\":\"total\"", "\"name\":\"\"")]
+    [InlineData("\"name\":\"total\"", "\"name\":\"  \"")]
     [InlineData("\"diverged\":[", "\"diverged\":[true,")]
     [InlineData("\"logWeights\":null", "\"logWeights\":[[1,2]]")]
     [InlineData("\"logWeights\":null", "\"logWeights\":[[0,0,0,0,0],[0,0,0,0,\"NaN\"]]")]
@@ -203,6 +211,43 @@ public class SavedDrawsTests
     [InlineData("\"treeDepth\":[", "\"other\":[")]
     public void A_file_whose_parts_do_not_fit_is_rejected(string from, string to) =>
         AssertRejected(Fit(draws: 5), from, to);
+
+    [Theory]
+    [InlineData("logDensity", "\"NaN\"")]
+    [InlineData("acceptanceProbability", "1.1")]
+    [InlineData("stepSize", "0")]
+    [InlineData("treeDepth", "-1")]
+    [InlineData("leapfrogSteps", "0")]
+    public void Invalid_sampler_statistics_are_rejected(string field, string value)
+    {
+        var file = JsonNode.Parse(Save(Fit()))!;
+        file["statistics"]![0]![field]![0] = JsonNode.Parse(value);
+        AssertRejected(file);
+    }
+
+    [Fact]
+    public void Statistics_belong_to_the_original_draws_even_after_an_update()
+    {
+        var model = new Model(Fit(draws: 5));
+        model.Normal("new", 0, 1);
+        var updated = model.Update(drawsEach: 3, seed: 4);
+        AssertSame(updated, Posterior.Load(new MemoryStream(Save(updated))));
+
+        // The arrays still agree with one another, but four original draws cannot give fifteen.
+        var file = JsonNode.Parse(Save(updated))!;
+        foreach (var chain in file["statistics"]!.AsArray())
+        {
+            foreach (var field in chain!.AsObject())
+            {
+                field.Value!.AsArray().RemoveAt(0);
+            }
+        }
+
+        AssertRejected(file);
+    }
+
+    private static void AssertRejected(JsonNode file) =>
+        Assert.Throws<InvalidDataException>(() => Posterior.Load(new MemoryStream(Encoding.UTF8.GetBytes(file.ToJsonString()))));
 
     [Fact]
     public void The_message_says_which_format_a_file_has()

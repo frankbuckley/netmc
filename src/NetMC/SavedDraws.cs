@@ -37,39 +37,61 @@ internal sealed record SavedStatistics(
     bool[] Diverged);
 
 /// <summary>A posterior as a file holds it.</summary>
-/// <param name="Format">The version of this layout. Raise it when a change would mislead an older reader.</param>
-/// <param name="Seed">See <see cref="Posterior.Seed"/>.</param>
-/// <param name="Updates">See <see cref="Posterior.Updates"/>.</param>
-/// <param name="Variables">The draws of each variable.</param>
-/// <param name="Statistics">The sampler's statistics for each chain.</param>
-/// <param name="LogWeights">The log of each draw's weight, for each chain, or null if all weigh the same.</param>
-internal sealed record SavedDraws(
-    int Format,
-    ulong Seed,
-    int Updates,
-    VariableDraws[] Variables,
-    SavedStatistics[] Statistics,
-    double[][]? LogWeights)
+internal sealed class SavedDraws
 {
+    // Raise this when a change would mislead an older reader.
     private const int CurrentFormat = 1;
+
+    // Report an unknown version even if its layout omits fields required by this one.
+    [JsonRequired]
+    public int Format
+    {
+        get;
+        set
+        {
+            if (value != CurrentFormat)
+            {
+                throw new InvalidDataException(
+                    $"The draws were saved in format {value}. This version of NetMC reads format {CurrentFormat}.");
+            }
+
+            field = value;
+        }
+    } = CurrentFormat;
+
+    [JsonRequired]
+    public ulong Seed { get; set; }
+
+    // A missing update count would restart the sequence of random numbers.
+    [JsonRequired]
+    public int Updates { get; set; }
+
+    public VariableDraws[] Variables { get; set; } = [];
+
+    public SavedStatistics[] Statistics { get; set; } = [];
+
+    // Only an explicit null means that every draw counts equally.
+    [JsonRequired]
+    public double[][]? LogWeights { get; set; }
 
     public static void Write(Posterior posterior, Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        var saved = new SavedDraws(
-            CurrentFormat,
-            posterior.Seed,
-            posterior.Updates,
-            [.. posterior.Variables.Select(static variable => variable.AsDraws())],
-            [.. posterior.AllStatistics.Select(static chain => new SavedStatistics(
+        var saved = new SavedDraws
+        {
+            Seed = posterior.Seed,
+            Updates = posterior.Updates,
+            Variables = [.. posterior.Variables.Select(static variable => variable.AsDraws())],
+            Statistics = [.. posterior.AllStatistics.Select(static chain => new SavedStatistics(
                 [.. chain.Select(static draw => draw.LogDensity)],
                 [.. chain.Select(static draw => draw.AcceptanceProbability)],
                 [.. chain.Select(static draw => draw.StepSize)],
                 [.. chain.Select(static draw => draw.TreeDepth)],
                 [.. chain.Select(static draw => draw.LeapfrogSteps)],
                 [.. chain.Select(static draw => draw.Diverged)]))],
-            posterior.LogWeights);
+            LogWeights = posterior.LogWeights,
+        };
 
         JsonSerializer.Serialize(stream, saved, SavedDrawsContext.Default.SavedDraws);
     }
@@ -93,12 +115,6 @@ internal sealed record SavedDraws(
             throw new InvalidDataException("The file holds no draws.");
         }
 
-        if (saved.Format != CurrentFormat)
-        {
-            throw new InvalidDataException(
-                $"The draws were saved in format {saved.Format}. This version of NetMC reads format {CurrentFormat}.");
-        }
-
         return saved.ToPosterior();
     }
 
@@ -113,7 +129,8 @@ internal sealed record SavedDraws(
         foreach (var variable in Variables)
         {
             Require(
-                variable is { Name.Length: > 0, Length: > 0, Chains.Length: > 0 } && variable.Chains.Length == chains,
+                variable is { Length: > 0, Chains: not null } && variable.Chains.Length == chains
+                    && !string.IsNullOrWhiteSpace(variable.Name),
                 "a variable has no name, no elements or the wrong number of chains");
 
             if (draws == 0)
@@ -137,7 +154,12 @@ internal sealed record SavedDraws(
             LogWeights is null || (LogWeights.Length == chains && LogWeights.All(chain => chain?.Length == draws)),
             "the weights do not match the draws");
 
-        var statistics = Statistics.Select(static chain =>
+        // An update may repeat each fitted draw, but keeps the original sampler statistics.
+        var fittedDraws = Statistics[0]?.LogDensity?.Length ?? 0;
+        Require(fittedDraws > 0 && (Updates == 0 ? draws == fittedDraws : draws % fittedDraws == 0),
+            "the number of draws does not match the fit");
+
+        var statistics = Statistics.Select(chain =>
         {
             Require(
                 chain is
@@ -154,10 +176,18 @@ internal sealed record SavedDraws(
             var count = chain.LogDensity.Length;
 
             Require(
-                chain.AcceptanceProbability.Length == count && chain.StepSize.Length == count
+                count == fittedDraws && chain.AcceptanceProbability.Length == count && chain.StepSize.Length == count
                     && chain.TreeDepth.Length == count && chain.LeapfrogSteps.Length == count
                     && chain.Diverged.Length == count,
                 "a chain's statistics have different lengths");
+
+            Require(
+                chain.LogDensity.All(double.IsFinite)
+                    && chain.AcceptanceProbability.All(static probability => probability is >= 0 and <= 1)
+                    && chain.StepSize.All(static step => step > 0 && double.IsFinite(step))
+                    && chain.TreeDepth.All(static depth => depth is >= 0 and <= 31)
+                    && chain.LeapfrogSteps.All(static steps => steps > 0),
+                "a chain has invalid sampler statistics");
 
             return Enumerable.Range(0, count).Select(i => new DrawStatistics(
                 chain.LogDensity[i],
@@ -190,6 +220,7 @@ internal sealed record SavedDraws(
 // Infinite numbers have no JSON form, so they are written as the strings "Infinity" and "-Infinity". A draw to which
 // an update gave no weight has a log weight of -Infinity.
 [JsonSourceGenerationOptions(
+    AllowDuplicateProperties = false,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals)]
 [JsonSerializable(typeof(SavedDraws))]
