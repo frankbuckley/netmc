@@ -34,6 +34,8 @@ internal static class Reweighting
         ulong seed,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Without new parameters, repeating a draw of the fit would only make copies of it.
         var repeats = parameters.Count == 0 ? 1 : drawsEach;
         var draws = checked(fitted.Draws * repeats);
@@ -56,6 +58,11 @@ internal static class Reweighting
         }
 
         var logWeights = Task.WhenAll(tasks).GetAwaiter().GetResult();
+
+        if (hasData && fitted.LogWeights is { } previous)
+        {
+            CombineWeights(previous, logWeights, repeats);
+        }
 
         if (logWeights.All(static chain => chain.All(double.IsNegativeInfinity)))
         {
@@ -104,6 +111,8 @@ internal static class Reweighting
 
                 for (var repeat = 0; repeat < repeats; repeat++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     // In the order the model added them, so that a prior can depend on an earlier new parameter.
                     for (var i = 0; i < parameters.Count; i++)
                     {
@@ -131,7 +140,7 @@ internal static class Reweighting
                     }
 
                     var index = (draw * repeats) + repeat;
-                    result[index] = counts ? weightBefore + logProbability : double.NegativeInfinity;
+                    result[index] = counts && hasData ? logProbability : weightBefore;
 
                     for (var variable = 0; variable < tracked.Count; variable++)
                     {
@@ -142,6 +151,29 @@ internal static class Reweighting
             }
 
             return result;
+        }
+    }
+
+    /// <summary>Multiplies the previous weights by the likelihoods of the new data, in log space.</summary>
+    private static void CombineWeights(double[][] previous, double[][] likelihoods, int repeats)
+    {
+        // Subtract one constant across all chains from each set before adding them. Otherwise a common log
+        // likelihood of, say, -1e30 would round away every difference of order one in the previous weights.
+        var highestWeight = previous.Max(static chain => chain.Max());
+        var highestLikelihood = likelihoods.Max(static chain => chain.Max());
+
+        if (double.IsNegativeInfinity(highestLikelihood))
+        {
+            return;
+        }
+
+        for (var chain = 0; chain < likelihoods.Length; chain++)
+        {
+            var values = likelihoods[chain];
+            for (var i = 0; i < values.Length; i++)
+            {
+                values[i] = (values[i] - highestLikelihood) + (previous[chain][i / repeats] - highestWeight);
+            }
         }
     }
 }

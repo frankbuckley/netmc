@@ -143,6 +143,27 @@ public class UpdateTests
     }
 
     [Fact]
+    public void A_constant_likelihood_cannot_erase_the_information_from_another_update()
+    {
+        // The constant log likelihood is about -5e29. Adding a log weight of order one to it loses that weight.
+        var fit = Fit(static random => random.NextNormal(), draws: 50);
+        var expected = Observe(fit, informative: true);
+        var constantFirst = Observe(Observe(fit, informative: false), informative: true);
+        var constantLast = Observe(expected, informative: false);
+
+        Assert.Equal(expected.Weights(), constantFirst.Weights());
+        Assert.Equal(expected.Weights(), constantLast.Weights());
+
+        static Posterior Observe(Posterior from, bool informative)
+        {
+            var model = new Model(from);
+            var m = model.Deterministic("m", model.Fitted("m"));
+            model.Normal("y", informative ? m : 0, 1, observed: informative ? 0.5 : 1e15);
+            return model.Update(seed: 1);
+        }
+    }
+
+    [Fact]
     public void Without_data_a_new_parameter_follows_its_prior()
     {
         var model = new Model(Fit(static random => random.NextNormal()));
@@ -560,6 +581,8 @@ public class UpdateTests
 
         Assert.ThrowsAny<OperationCanceledException>(
             () => model.Update(cancellationToken: new CancellationToken(canceled: true)));
+        Assert.ThrowsAny<OperationCanceledException>(
+            () => model.Update(drawsEach: int.MaxValue, cancellationToken: new CancellationToken(canceled: true)));
     }
 
     /// <summary>A fit of one scalar, "m", whose draws are exact and independent.</summary>
