@@ -40,8 +40,14 @@ public sealed class Hsgp
         }
 
         ArgumentOutOfRangeException.ThrowIfLessThan(waves, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(waves, Array.MaxLength);
+        if (!double.IsFinite(waves * (Math.PI / 2) / halfWidth))
+        {
+            throw new ArgumentOutOfRangeException(nameof(halfWidth), halfWidth, "The wave frequencies must be finite.");
+        }
+
         (Centre, HalfWidth) = (centre, halfWidth);
-        _frequencies = [.. Enumerable.Range(1, waves).Select(j => j * Math.PI / (2 * halfWidth))];
+        _frequencies = [.. Enumerable.Range(1, waves).Select(j => j * (Math.PI / 2) / halfWidth)];
     }
 
     /// <summary>The middle of the interval.</summary>
@@ -64,9 +70,10 @@ public sealed class Hsgp
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(shortest);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(shortest, longest);
 
-        var halfRange = (to - from) / 2;
+        // Halve before adding or subtracting so that a finite midpoint and range stay finite.
+        var halfRange = (to / 2) - (from / 2);
         var halfWidth = Math.Max(1.2 * halfRange, 3.2 * longest);
-        var waves = Math.Ceiling(1.75 * halfWidth / shortest);
+        var waves = Math.Ceiling(1.75 * (halfWidth / shortest));
 
         if (double.IsFinite(halfWidth) && waves > Array.MaxLength)
         {
@@ -74,7 +81,7 @@ public sealed class Hsgp
                 nameof(shortest), shortest, $"Too short for this domain: it would need {waves:G3} waves.");
         }
 
-        return new Hsgp((from + to) / 2, halfWidth, (int)waves);
+        return new Hsgp((from / 2) + (to / 2), halfWidth, (int)waves);
     }
 
     /// <summary>The height of each wave at each input: a row for each input and a column for each wave.</summary>
@@ -85,13 +92,13 @@ public sealed class Hsgp
         var scale = 1 / Math.Sqrt(HalfWidth);
 
         // Rounding can put an input at one of the ends just outside.
-        var furthest = HalfWidth * (1 + 1e-9);
+        const double Furthest = 1 + 1e-9;
 
         for (var i = 0; i < inputs.Length; i++)
         {
-            var fromCentre = inputs[i] - Centre;
+            var fraction = (inputs[i] - Centre) / HalfWidth;
 
-            if (!(Math.Abs(fromCentre) <= furthest))
+            if (!(Math.Abs(fraction) <= Furthest))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(inputs),
@@ -99,11 +106,18 @@ public sealed class Hsgp
                     $"The approximation covers only {Centre - HalfWidth:G6} to {Centre + HalfWidth:G6}.");
             }
 
+            if (Math.Abs(fraction) >= 1)
+            {
+                // Every sine wave is exactly zero at both ends.
+                continue;
+            }
+
+            var angle = (fraction + 1) * (Math.PI / 2);
             var row = heights.MutableRow(i);
 
             for (var j = 0; j < row.Length; j++)
             {
-                row[j] = scale * Math.Sin(_frequencies[j] * (fromCentre + HalfWidth));
+                row[j] = scale * Math.Sin((j + 1) * angle);
             }
         }
 

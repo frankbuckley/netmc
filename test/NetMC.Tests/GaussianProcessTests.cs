@@ -75,6 +75,30 @@ public class GaussianProcessTests
     }
 
     [Fact]
+    public void A_wide_interval_still_has_the_right_wave_heights()
+    {
+        var approximation = new Hsgp(0, 1e308, 2);
+        var matrix = approximation.WavesAt([-1e308, 0, 1e308]);
+
+        Assert.Equal([0.0, 0.0], matrix.Row(0).ToArray());
+        Assert.Equal(1, matrix.Row(1)[0] * 1e154, 1e-14);
+        Assert.Equal(0, matrix.Row(1)[1] * 1e154, 1e-14);
+        Assert.Equal([0.0, 0.0], matrix.Row(2).ToArray());
+        Assert.Equal(1e308, Hsgp.ForDomain(9e307, 1.1e308, 1e307, 2e307).Centre);
+    }
+
+    [Fact]
+    public void Invalid_fixed_scales_do_not_register_a_curve()
+    {
+        var model = new Model();
+        var approximation = new Hsgp(5, 6, 10);
+        Assert.Throws<ArgumentOutOfRangeException>("lengthScale", () => model.GaussianProcess("f", approximation, 0, 1));
+        Assert.Throws<ArgumentOutOfRangeException>("amplitude", () => model.GaussianProcess("f", approximation, 1, -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Hsgp(0, double.Epsilon, 2));
+        Assert.Equal(1, model.GaussianProcess("f", approximation, 1, 1).At(5).Length);
+    }
+
+    [Fact]
     public void Impossible_geometry_is_rejected()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new Hsgp(0, 0, 10));

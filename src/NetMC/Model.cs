@@ -317,6 +317,15 @@ public sealed class Model
         ArgumentNullException.ThrowIfNull(amplitude);
         ArgumentOutOfRangeException.ThrowIfNotEqual(lengthScale.Length, 1);
         ArgumentOutOfRangeException.ThrowIfNotEqual(amplitude.Length, 1);
+        if (lengthScale is Constant length && length.Values[0] is not (> 0 and <= double.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(nameof(lengthScale), "The length scale must be positive and finite.");
+        }
+
+        if (amplitude is Constant height && height.Values[0] is not (>= 0 and <= double.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(nameof(amplitude), "The amplitude must be non-negative and finite.");
+        }
     }
 
     /// <summary>
