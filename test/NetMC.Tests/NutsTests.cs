@@ -52,6 +52,36 @@ public class NutsTests
         Assert.All(statistics, draw => Assert.True(draw.LeapfrogSteps * draw.StepSize < 4 * Math.PI));
     }
 
+    [Theory]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.NaN)]
+    public void A_non_finite_proposal_diverges_and_leaves_the_chain_at_the_start(double logDensity)
+    {
+        var nuts = new Nuts(new TestDensity(logDensity), new RandomSource(1, 0), maxTreeDepth: 4);
+        var start = nuts.PointAt([0]);
+
+        var (point, statistics) = nuts.Next(start);
+
+        Assert.True(statistics.Diverged);
+        Assert.Equal(0, statistics.AcceptanceProbability);
+        Assert.Equal(1, statistics.LeapfrogSteps);
+        Assert.Equal(start.Position, point.Position);
+        Assert.True(nuts.FindReasonableStepSize(start) < 1);
+    }
+
+    [Fact]
+    public void Cancellation_during_a_trajectory_stops_before_the_next_step()
+    {
+        using var source = new CancellationTokenSource();
+        var target = new TestDensity(0, source);
+        var nuts = new Nuts(target, new RandomSource(1, 0), maxTreeDepth: 4, source.Token);
+        var start = nuts.PointAt([0]);
+
+        Assert.Throws<OperationCanceledException>(() => nuts.Next(start));
+        Assert.Equal(2, target.Evaluations);
+    }
+
     /// <summary>
     /// Starts from exact draws of Neal's funnel and takes a few steps too long for its neck. A correct sampler leaves
     /// the distribution of the draws unchanged, however many trajectories diverge.
@@ -127,6 +157,27 @@ public class NutsTests
             }
 
             return (-position[0] * position[0] / 18) - (1.5 * position[0]) - (0.5 * squaredDistance);
+        }
+    }
+
+    private sealed class TestDensity(double proposalLogDensity, CancellationTokenSource? cancel = null) : ILogDensity
+    {
+        public int Dimension => 1;
+
+        public int Evaluations { get; private set; }
+
+        public double Evaluate(ReadOnlySpan<double> position, Span<double> gradient)
+        {
+            Evaluations++;
+            gradient[0] = 0;
+
+            if (position[0] == 0)
+            {
+                return 0;
+            }
+
+            cancel?.Cancel();
+            return proposalLogDensity;
         }
     }
 

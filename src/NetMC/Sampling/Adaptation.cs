@@ -108,7 +108,7 @@ internal sealed class WarmupSchedule
         for (var end = initial + window; ; end += window)
         {
             // If the window after this one would not fit, this one takes all the draws that are left.
-            if (end + (2 * window) > _windowsEnd)
+            if (end + (2L * window) > _windowsEnd)
             {
                 _windowEnds.Add(_windowsEnd);
                 return;

@@ -228,7 +228,7 @@ public sealed class Model
     /// The average acceptance probability to aim for. If there are divergences, raise it towards 1: the sampler
     /// then takes smaller, slower steps.
     /// </param>
-    /// <param name="maxTreeDepth">The most times a trajectory can double in length.</param>
+    /// <param name="maxTreeDepth">The most times a trajectory can double in length, from 1 to 31.</param>
     /// <param name="seed">A seed that makes the result repeatable, or null to choose one at random.</param>
     /// <param name="cancellationToken">Stops sampling early.</param>
     public Posterior Sample(
