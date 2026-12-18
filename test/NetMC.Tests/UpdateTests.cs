@@ -394,12 +394,16 @@ public class UpdateTests
         var fitted = later.FittedGaussianProcess("curve", lengthScale: 2, later.Fitted("amplitude"));
         later.Deterministic("at 4", fitted.At(4));
         later.Deterministic("at 6", fitted.At(6));
+        later.Deterministic("repeated", fitted.At(6, 4, 6));
         var updated = later.Update(seed: 1);
 
         Assert.All(
             fit["at 4"].Draws().Zip(updated["at 4"].Draws()),
             static pair => Assert.Equal(pair.First, pair.Second, 1e-12));
         Assert.NotEqual(updated["at 4"].Draws(), updated["at 6"].Draws());
+        Assert.Equal(updated["at 6"].Draws(), updated["repeated"].Draws(0));
+        Assert.Equal(updated["at 4"].Draws(), updated["repeated"].Draws(1));
+        Assert.Equal(updated["at 6"].Draws(), updated["repeated"].Draws(2));
 
         Assert.Throws<KeyNotFoundException>(() => later.FittedGaussianProcess("another", 2, later.Fitted("amplitude")));
         Assert.Throws<InvalidOperationException>(() => new Model().FittedGaussianProcess("curve", 2, 1));

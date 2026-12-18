@@ -56,6 +56,7 @@ public class GradientTests
         ["beta-binomial"] = () => new BetaBinomial(10, s_x, 5 * s_s).LogDensity(new[] { 0, 4, 10 }),
         ["beta-binomial, from logits"] = () => new BetaBinomial(10, Sigmoid(s_s), Exp(s_x)).LogDensity(new[] { 0, 4, 10 }),
         ["Gaussian process"] = () => new Hsgp(5, 6, 8).WeightScales(s_x[0], s_s),
+        ["Gaussian process at a repeated input"] = () => new GaussianProcess(new Hsgp(0, 2, 3), s_x).At(1, 1, 1, 1),
     };
 
     public static TheoryData<string> Expressions => [.. s_expressions.Keys];

@@ -44,6 +44,49 @@ public class GaussianProcessTests
     }
 
     [Fact]
+    public void Repeated_inputs_share_wave_rows_and_match_the_full_matrix()
+    {
+        double[] inputs = [2, -0.0, 2, 1, 0, 2, 1, Math.BitIncrement(1), 1];
+        double[] position = [0.2, -0.4, 0.1, 0.5, -0.75, 1.2];
+        var approximation = new Hsgp(1, 3, position.Length);
+        var weights = new ParameterExpr(0, position.Length);
+        var curve = new GaussianProcess(approximation, weights);
+        var full = Dot(approximation.WavesAt(inputs), weights);
+        var shared = curve.At(inputs);
+        Array.Fill(inputs, 0.0);
+
+        // Signed zeros agree, but adjacent floating-point numbers remain distinct.
+        var gather = Assert.IsType<GatherExpr>(shared);
+        Assert.Equal(4, Assert.IsType<DotExpr>(gather.Inputs[0]).Length);
+
+        var expected = Evaluate(full);
+        var actual = Evaluate(shared);
+        Assert.Equal(expected.Heights, actual.Heights);
+        Assert.All(actual.Gradient, (value, i) => Assert.Equal(expected.Gradient[i], value, 1e-12));
+
+        (double[] Heights, double[] Gradient) Evaluate(Expr heights)
+        {
+            double[] factors = [3, 1, -2, 4, 5, 1, -1, 3, 2];
+            var evaluator = new GraphEvaluator(Sum(heights * factors), heights);
+            var gradient = new double[position.Length];
+            evaluator.Forward(position);
+            evaluator.Backward(gradient);
+            return (evaluator.Value(1).ToArray(), gradient);
+        }
+    }
+
+    [Fact]
+    public void Distinct_or_nearly_distinct_inputs_need_no_index()
+    {
+        var curve = new Model().GaussianProcess("curve", new Hsgp(5, 6, 10), 2, 1);
+
+        Assert.IsType<DotExpr>(curve.At(2));
+        Assert.IsType<DotExpr>(curve.At(1, 2, 3));
+        Assert.IsType<DotExpr>(curve.At(3, 1, 2));
+        Assert.IsType<DotExpr>(curve.At(2, 1, 2, 3, 4));
+    }
+
+    [Fact]
     public void Sharing_curve_values_at_repeated_ages_preserves_the_likelihood_and_gradient()
     {
         // The growth example has one score per child, including different scores at the same age.
@@ -96,6 +139,8 @@ public class GaussianProcessTests
         Assert.Throws<ArgumentOutOfRangeException>(() => curve.At(-1.1));
         Assert.Throws<ArgumentOutOfRangeException>(() => curve.At(11.1));
         Assert.Throws<ArgumentOutOfRangeException>(() => curve.At(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>("inputs", () => curve.At(2, 2, 12, 12));
+        Assert.Throws<ArgumentOutOfRangeException>("inputs", () => curve.At(2, 2, double.NaN, double.NaN));
         Assert.Throws<ArgumentOutOfRangeException>("inputs", () => curve.At([]));
     }
 

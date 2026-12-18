@@ -140,5 +140,53 @@ public sealed class GaussianProcess
     /// <summary>
     /// The height of the curve at each input. Call it again for other inputs of the same curve, such as ages to predict.
     /// </summary>
-    public Expr At(params ReadOnlySpan<double> inputs) => Dot(_approximation.WavesAt(inputs), _weights);
+    /// <remarks>Repeated inputs can share work in one call. The result keeps their order and repetitions.</remarks>
+    public Expr At(params ReadOnlySpan<double> inputs)
+    {
+        // Prediction grids are often strictly increasing, so we can skip building the index.
+        if (StrictlyIncreasing(inputs))
+        {
+            return Heights(inputs);
+        }
+
+        var rowOf = new Dictionary<double, int>();
+        foreach (var input in inputs)
+        {
+            rowOf.TryAdd(input, rowOf.Count);
+
+            // Indexing costs a pass over every input in each direction. Keep the direct product
+            // when we can already tell that fewer than a quarter of its rows would be saved.
+            if (rowOf.Count > 0.75 * inputs.Length)
+            {
+                return Heights(inputs);
+            }
+        }
+
+        var distinct = new double[rowOf.Count];
+        var rows = new int[inputs.Length];
+        for (var i = 0; i < inputs.Length; i++)
+        {
+            var row = rowOf[inputs[i]];
+            distinct[row] = inputs[i];
+            rows[i] = row;
+        }
+
+        // Indexing restores the input order and adds each observation's gradient to its row.
+        return Heights(distinct)[rows];
+    }
+
+    private Expr Heights(ReadOnlySpan<double> inputs) => Dot(_approximation.WavesAt(inputs), _weights);
+
+    private static bool StrictlyIncreasing(ReadOnlySpan<double> inputs)
+    {
+        for (var i = 1; i < inputs.Length; i++)
+        {
+            if (!(inputs[i] > inputs[i - 1]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
