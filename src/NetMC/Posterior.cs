@@ -21,10 +21,12 @@ public sealed class Posterior
         DrawStatistics[][] statistics,
         double[][]? logWeights,
         ulong seed,
-        int updates)
+        int updates,
+        int moves = 0)
     {
         Seed = seed;
         Updates = updates;
+        Moves = moves;
         _statistics = statistics;
         LogWeights = logWeights;
         ParetoK = double.NaN;
@@ -47,6 +49,7 @@ public sealed class Posterior
     {
         Seed = source.Seed;
         Updates = source.Updates;
+        Moves = source.Moves;
         Draws = source.Draws;
         _statistics = source._statistics;
         LogWeights = source.LogWeights;
@@ -77,6 +80,13 @@ public sealed class Posterior
     /// The number of draws whose simulation broke down. It should be zero. For an update, it counts the fit's draws.
     /// </summary>
     public int Divergences => _statistics.Sum(static chain => chain.Count(static draw => draw.Diverged));
+
+    /// <summary>
+    /// How many times an update moved each draw after resampling them: 0 unless the weights were too uneven. See
+    /// <see cref="Model.Update"/>. Moved draws have no weights, and their effective sample size and R-hat say how far
+    /// the moves spread them.
+    /// </summary>
+    public int Moves { get; }
 
     /// <summary>
     /// How heavy the tail of the weights is: the shape of a generalised Pareto distribution fitted to the largest. See
@@ -198,6 +208,7 @@ public sealed class Posterior
 
         text.Append(culture, $"{Chains} chains of {Draws} ")
             .Append(IsWeighted ? string.Create(culture, $"weighted draws, Pareto k {ParetoK:F2}") : "draws")
+            .Append(Moves > 0 ? string.Create(culture, $", resampled and moved {Moves} times") : string.Empty)
             .Append(culture, $", {Divergences} divergences")
             .Append(Updates > 0 ? " in the fit" : string.Empty)
             .Append(culture, $", seed {Seed}");

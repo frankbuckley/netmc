@@ -86,6 +86,9 @@ public class UpdateTests
 
         Assert.True(updated.ParetoK > 0.7, $"Pareto k is {updated.ParetoK}.");
         Assert.False(updated.HasReliableWeights);
+
+        // Without new parameters there is nothing to move, so the warning stands.
+        Assert.Equal(0, updated.Moves);
         Assert.Contains(
             "Pareto k should be no more than 0.70. A few draws carry too much of the weight for these estimates to be "
                 + "reliable. Fit again with all the data.",
@@ -717,7 +720,7 @@ public class UpdateTests
     }
 
     /// <summary>The model in the quick start: a rate for each group, and how far the groups differ.</summary>
-    private static Model Groups(int[] trials, int[] successes)
+    internal static Model Groups(int[] trials, int[] successes)
     {
         var model = new Model();
         var average = model.Normal("average", 0, 1.5);
@@ -728,7 +731,7 @@ public class UpdateTests
         return model;
     }
 
-    private static void AssertUpdated(PosteriorVariable variable, double mean, double sd)
+    internal static void AssertUpdated(PosteriorVariable variable, double mean, double sd)
     {
         var summary = variable.Summary();
         var standardError = sd / Math.Sqrt(summary.EffectiveSampleSize);
@@ -741,7 +744,7 @@ public class UpdateTests
     }
 
     /// <summary>The standard error of a quantile is sqrt(p (1 - p) / n), divided by the density there.</summary>
-    private static void AssertQuantile(ElementSummary summary, double probability, double expected, double density)
+    internal static void AssertQuantile(ElementSummary summary, double probability, double expected, double density)
     {
         var actual = probability < 0.5 ? summary.Lower : summary.Upper;
         var standardError = Math.Sqrt(probability * (1 - probability) / summary.EffectiveSampleSize) / density;
@@ -749,7 +752,7 @@ public class UpdateTests
         Assert.Equal(expected, actual, Tolerance * standardError);
     }
 
-    private static void AssertSame(ElementSummary refit, ElementSummary updated)
+    internal static void AssertSame(ElementSummary refit, ElementSummary updated)
     {
         var standardError = Math.Sqrt(
             (refit.StandardDeviation * refit.StandardDeviation / refit.EffectiveSampleSize)

@@ -211,6 +211,8 @@ public class SavedDrawsTests
     [InlineData("\"logWeights\":null", "\"logWeights\":[[\"-Infinity\",\"-Infinity\",\"-Infinity\",\"-Infinity\",\"-Infinity\"],[\"-Infinity\",\"-Infinity\",\"-Infinity\",\"-Infinity\",\"-Infinity\"]]")]
     [InlineData("\"statistics\":[", "\"statistics\":[null,")]
     [InlineData("\"treeDepth\":[", "\"other\":[")]
+    [InlineData("\"moves\":0", "\"moves\":-1")]
+    [InlineData("\"moves\":0", "\"moves\":3")]
     public void A_file_whose_parts_do_not_fit_is_rejected(string from, string to) =>
         AssertRejected(Fit(draws: 5), from, to);
 
@@ -225,6 +227,41 @@ public class SavedDrawsTests
         var file = JsonNode.Parse(Save(Fit()))!;
         file["statistics"]![0]![field]![0] = JsonNode.Parse(value);
         AssertRejected(file);
+    }
+
+    /// <summary>Files saved before updates could move draws have no count of moves.</summary>
+    [Fact]
+    public void A_file_without_moves_has_none()
+    {
+        var fit = Fit(draws: 5);
+        var file = JsonNode.Parse(Save(fit))!;
+        Assert.True(file.AsObject().Remove("moves"));
+
+        var loaded = Posterior.Load(new MemoryStream(Encoding.UTF8.GetBytes(file.ToJsonString())));
+        Assert.Equal(0, loaded.Moves);
+        AssertSame(fit, loaded);
+    }
+
+    [Fact]
+    public void Moved_draws_are_the_same_after_saving_and_loading()
+    {
+        var moved = Moved();
+        Assert.Equal(10, moved.Moves);
+        AssertSame(moved, Posterior.Load(new MemoryStream(Save(moved))));
+    }
+
+    /// <summary>Moved draws count the same, so a file that gives them weights is wrong.</summary>
+    [Fact]
+    public void Moved_draws_with_weights_are_rejected()
+    {
+        var moved = Moved();
+        var file = JsonNode.Parse(Save(moved))!;
+        var chain = $"[{string.Join(',', Enumerable.Repeat('0', moved.Draws))}]";
+        file["logWeights"] = JsonNode.Parse($"[{string.Join(',', Enumerable.Repeat(chain, moved.Chains))}]");
+
+        var exception = Assert.Throws<InvalidDataException>(
+            () => Posterior.Load(new MemoryStream(Encoding.UTF8.GetBytes(file.ToJsonString()))));
+        Assert.Contains("the number of moves is invalid", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -269,6 +306,15 @@ public class SavedDrawsTests
         return model.Sample(draws, tune: 40, chains: 2, seed: 4);
     }
 
+    /// <summary>An update with data so precise that it resamples and moves the draws.</summary>
+    private static Posterior Moved()
+    {
+        var model = new Model(Fit(draws: 200));
+        var level = model.Normal("level", model.Fitted("total"), 1);
+        model.Normal("y", level, 0.001, observed: 2.5);
+        return model.Update(seed: 4);
+    }
+
     private static Posterior FitCurve()
     {
         var model = new Model();
@@ -309,6 +355,7 @@ public class SavedDrawsTests
         Assert.Equal(expected.Divergences, actual.Divergences);
         Assert.Equal(expected.Weights(), actual.Weights());
         Assert.Equal(expected.ParetoK, actual.ParetoK);
+        Assert.Equal(expected.Moves, actual.Moves);
         Assert.Equal(expected.Variables.Select(static variable => variable.Name), actual.Variables.Select(static variable => variable.Name));
 
         foreach (var variable in expected.Variables)

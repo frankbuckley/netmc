@@ -9,9 +9,10 @@ are in the proposed order.
    Dirichlet-multinomial.
 3. **Automated checks.** Add prior and posterior prediction, PSIS-LOO, rank-normalised diagnostics, simulation-based
    calibration, and export to ArviZ.
-4. **Updates that last.** Successive updates can concentrate nearly all the weight on a few draws. Pareto
-   smoothing now steadies the weights, and Pareto k says when too few draws carry them. Then resample the draws and
-   move each with a few NUTS steps, as [Chopin (2002)](https://doi.org/10.1093/biomet/89.3.539) describes.
+4. **Updates that last.** Done. Pareto smoothing steadies the weights, and Pareto k says when too few draws carry
+   them. Then an update resamples the draws and moves each one, as
+   [Chopin (2002)](https://doi.org/10.1093/biomet/89.3.539) describes. The moves choose fitted values only from the
+   fit's draws, so data that needs values the fit never reached still needs a new fit.
 5. **Exact Gaussian processes.**
 
 ## Performance

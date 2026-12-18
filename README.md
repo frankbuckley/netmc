@@ -58,8 +58,14 @@ Console.WriteLine(ninth.Update(seed: 1));
 `Update` draws the new group's deviation from its prior and weights each draw by the likelihood of the new data.
 It smooths the largest weights with Pareto smoothed importance sampling, and the summary uses the smoothed weights.
 If you work with the raw draws, pair them with `Weights()` in the same order. `ParetoK` says whether to trust the
-weights. Above about 0.7, just a few draws carry most of the weight, and the summary says to fit again with all the
-data. Check the effective sample size for each estimate too.
+weights. Above about 0.7, just a few draws carry most of the weight.
+
+Then `Update` resamples the draws in proportion to their weights, and moves each one 10 times with steps that leave
+the posterior unchanged. The draws count the same again, and the summary says that they were moved. The moves choose
+fitted values only from the fit's draws, so check the effective sample size and R-hat. When the new data is strong,
+write the new group in centred form, so that the fitted values can move too:
+`Sigmoid(ninth.Normal("logit", ninth.Fitted("average"), ninth.Fitted("spread")))`. If there are no new parameters
+to move, or you pass `moves: 0`, the summary says to fit again with all the data.
 
 `posterior.Save` and `Posterior.Load` keep draws in a file, so the program that updates need not be the one that
 fitted. [samples/Updating](samples/Updating/Program.cs) follows a child through three tests, and compares the result

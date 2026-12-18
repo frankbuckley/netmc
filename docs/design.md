@@ -58,7 +58,8 @@ Check three things in the results:
 NetMC uses the raw draws for these diagnostics. A constant quantity or a chain with fewer than four draws gives
 undefined diagnostics (`NaN`). Weighted summaries omit R-hat. Their effective sample size accounts for both the
 weights and correlation between draws, and Pareto k says whether the weights can be trusted at all: see section 6.
-Divergences and sampler statistics always refer to the original fit.
+Draws that an update moved count the same, so their summaries have R-hat again. Divergences and sampler statistics
+always refer to the original fit.
 
 ## 6. An update reuses the draws
 
@@ -92,6 +93,19 @@ Check the effective sample size for each estimate too.
 The posterior keeps the weights from before smoothing, in memory and in the file. A later update multiplies those
 exact ratios, and smooths the result afresh.
 
+When Pareto k is too high and the model has new parameters, [`ResampleMove`](../src/NetMC/Sampling/ResampleMove.cs)
+rescues the update, as [Chopin (2002)](https://doi.org/10.1093/biomet/89.3.539) describes. It copies each draw in
+proportion to its weight, so that every copy counts the same, then moves the copies apart with steps that leave the
+posterior unchanged. NUTS moves the new parameters, holding the fitted values fixed. Metropolis–Hastings then proposes
+the fitted values of other draws of the fit. Each move needs only the new prior and the new data, not the fitted
+model, so it works on draws loaded from a file.
+
+The moves choose fitted values only from the fit's draws. They cannot reach values that the fit never drew, and they
+are slow when the new data ties new parameters to fitted values. A new group written as average + spread * deviation
+is tied in this way: once the data fixes its rate, each deviation allows only some fitted values. Written in centred
+form, as Normal(average, spread), it is not. In both cases the effective sample size and R-hat show it. To keep the
+effective sample size honest, the moved draws follow the order of the fit's draws that they use, as weighted draws do.
+
 `Save` and `Load` keep draws in a JSON file between the fit and the update. `Keep` drops unwanted variables but
 retains weights, sampler statistics and the seed. Treat the file as sensitive if the data is sensitive. Loading
 materialises the arrays in memory, so limit the size of files received from elsewhere before loading them.
@@ -111,6 +125,7 @@ A faulty sampler usually still produces plausible numbers, so the tests compare 
 | Posteriors | Exact answers, for models that have them |
 | Random draws from a distribution | SciPy's quantiles |
 | Updates | Exact answers, and a fit that includes the new data |
+| Updates that resample and move | Exact answers when the weights fail, and a fit that includes a large new group |
 | Pareto smoothing | ArviZ, and tails of known shape |
 | Estimates from weighted draws | NumPy, and the known precision of a weighted mean |
 | Gaussian processes | The exact kernel, and exact regression calculated in NumPy |
