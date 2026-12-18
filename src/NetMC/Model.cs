@@ -165,7 +165,7 @@ public sealed class Model
         }
 
         var value = new FittedExpr(_fittedLength, variable.Length);
-        _fittedLength += variable.Length;
+        _fittedLength = checked(_fittedLength + variable.Length);
         _fittedInputs.Add(new FittedInput(variable, value));
         _inputs.Add(value);
         return value;
@@ -253,7 +253,7 @@ public sealed class Model
         // Each chain needs a log density of its own. The model was checked above, so they need not check it again.
         var results = Sampler.Run(
             () => new CompiledLogDensity(_logDensity, _parameterCount), settings, cancellationToken);
-        return Posterior.FromChains(_tracked, results, settings.Seed);
+        return Posterior.FromChains(_tracked, results, settings.Seed, cancellationToken);
     }
 
     /// <summary>
@@ -327,6 +327,7 @@ public sealed class Model
         ArgumentNullException.ThrowIfNull(prior);
         var length = dimension?.Length ?? prior.Length;
         ArgumentOutOfRangeException.ThrowIfLessThan(length, 1, nameof(dimension));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, Array.MaxLength - _parameterCount, nameof(dimension));
 
         if (prior.Length != 1 && prior.Length != length)
         {

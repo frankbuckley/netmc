@@ -11,7 +11,19 @@ namespace NetMC;
 /// <param name="Interval">
 /// Where a curve's sine waves lie, if the elements are the weights of those waves, one for each. Otherwise null.
 /// </param>
-internal sealed record VariableDraws(string Name, int Length, double[][] Chains, WaveInterval? Interval = null);
+internal sealed record VariableDraws(string Name, int Length, double[][] Chains, WaveInterval? Interval = null)
+{
+    /// <summary>Both sampling and updating store the elements of a draw side by side in each chain.</summary>
+    public static VariableDraws[] Allocate(IReadOnlyList<TrackedVariable> tracked, int chains, int draws) =>
+        [.. tracked.Select(variable => new VariableDraws(
+            variable.Name,
+            variable.Value.Length,
+            [.. Enumerable.Range(0, chains).Select(_ => new double[checked(draws * variable.Value.Length)])],
+            variable.Interval))];
+
+    public void Record(int chain, int draw, ReadOnlySpan<double> value) =>
+        value.CopyTo(Chains[chain].AsSpan(draw * Length, Length));
+}
 
 /// <summary>
 /// The interval at whose ends the sine waves of a Gaussian process curve are zero: see <see cref="Hsgp"/>. The draws

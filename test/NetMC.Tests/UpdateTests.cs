@@ -143,6 +143,24 @@ public class UpdateTests
     }
 
     [Fact]
+    public void Each_repeat_gets_the_weight_of_its_fitted_draw_times_its_own_likelihood()
+    {
+        var first = new Model(Fit(static random => random.NextNormal(), chains: 2, draws: 5));
+        first.Normal("y", first.Deterministic("m", first.Fitted("m")), 1, observed: 1);
+        var weighted = first.Update(seed: 1);
+        var previous = weighted.Weights();
+
+        var next = new Model(weighted);
+        var level = next.Normal("level", next.Fitted("m"), 1);
+        next.Normal("y", level, 1, observed: 0);
+        var updated = next.Update(drawsEach: 3, seed: 1);
+        var expected = updated["level"].Draws().Select((x, i) => previous[i / 3] * Math.Exp(-0.5 * x * x)).ToArray();
+        var total = expected.Sum();
+
+        Assert.All(updated.Weights(), (weight, i) => Assert.Equal(expected[i] / total, weight, 1e-15));
+    }
+
+    [Fact]
     public void A_constant_likelihood_cannot_erase_the_information_from_another_update()
     {
         // The constant log likelihood is about -5e29. Adding a log weight of order one to it loses that weight.

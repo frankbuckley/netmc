@@ -11,7 +11,6 @@ namespace NetMC;
 /// </remarks>
 public sealed class Posterior
 {
-    private readonly List<PosteriorVariable> _variables;
     private readonly DrawStatistics[][] _statistics;
     private readonly double[][]? _weights;
 
@@ -28,8 +27,20 @@ public sealed class Posterior
         _statistics = statistics;
         LogWeights = logWeights;
         _weights = logWeights is null ? null : Normalise(logWeights);
-        _variables = [.. variables.Select(variable => new PosteriorVariable(variable, _weights))];
+        Variables = [.. variables.Select(variable => new PosteriorVariable(variable, _weights))];
         Draws = variables[0].Chains[0].Length / variables[0].Length;
+    }
+
+    // Selecting columns changes neither the draws nor their weights. Share both, including the normalised weights.
+    private Posterior(Posterior source, string[] names)
+    {
+        Seed = source.Seed;
+        Updates = source.Updates;
+        Draws = source.Draws;
+        _statistics = source._statistics;
+        LogWeights = source.LogWeights;
+        _weights = source._weights;
+        Variables = [.. names.Distinct().Select(name => source[name])];
     }
 
     /// <summary>
@@ -47,7 +58,7 @@ public sealed class Posterior
     public bool IsWeighted => _weights is not null;
 
     /// <summary>The parameters and deterministic quantities, in the order the model added them.</summary>
-    public IReadOnlyList<PosteriorVariable> Variables => _variables;
+    public IReadOnlyList<PosteriorVariable> Variables { get; }
 
     /// <summary>
     /// The number of draws whose simulation broke down. It should be zero. For an update, it counts the fit's draws.
@@ -66,7 +77,7 @@ public sealed class Posterior
 
     /// <summary>The draws of one variable.</summary>
     public PosteriorVariable this[string name] =>
-        _variables.Find(variable => variable.Name == name)
+        Variables.FirstOrDefault(variable => variable.Name == name)
         ?? throw new KeyNotFoundException($"The model has no parameter or deterministic quantity named '{name}'.");
 
     /// <summary>Reads draws that <see cref="Save(string)"/> wrote.</summary>
@@ -105,29 +116,32 @@ public sealed class Posterior
             throw new ArgumentException("Name at least one variable to keep.", nameof(names));
         }
 
-        return new Posterior(
-            [.. names.Distinct().Select(name => this[name].AsDraws())],
-            _statistics,
-            LogWeights,
-            Seed,
-            Updates);
+        return new Posterior(this, names);
     }
 
     /// <summary>
     /// What the sampler did to make each draw of a chain. For an update, these describe the fit it started from.
     /// </summary>
-    public IReadOnlyList<DrawStatistics> Statistics(int chain) => _statistics[chain];
+    public IReadOnlyList<DrawStatistics> Statistics(int chain) => Array.AsReadOnly(_statistics[chain]);
 
     /// <summary>
     /// The weight of each draw, in the order of <see cref="PosteriorVariable.Draws"/>. The weights add up to 1.
     /// </summary>
-    public double[] Weights() => _weights is null
-        ? [.. Enumerable.Repeat(1.0 / (Chains * Draws), Chains * Draws)]
-        : [.. _weights.SelectMany(static chain => chain)];
+    public double[] Weights()
+    {
+        if (_weights is not null)
+        {
+            return [.. _weights.SelectMany(static chain => chain)];
+        }
+
+        var result = new double[checked(Chains * Draws)];
+        Array.Fill(result, 1.0 / result.Length);
+        return result;
+    }
 
     /// <summary>Estimates and diagnostics for each element of each variable.</summary>
     public IReadOnlyList<ElementSummary> Summary() =>
-        [.. _variables.SelectMany(static variable => Enumerable.Range(0, variable.Length).Select(variable.Summary))];
+        [.. Variables.SelectMany(static variable => Enumerable.Range(0, variable.Length).Select(variable.Summary))];
 
     /// <summary>The summary as a table.</summary>
     public override string ToString()
@@ -154,41 +168,38 @@ public sealed class Posterior
         text.Append(culture, $"{Chains} chains of {Draws} ")
             .Append(IsWeighted ? "weighted draws" : "draws")
             .Append(culture, $", {Divergences} divergences")
-            .Append(IsWeighted ? " in the fit" : string.Empty)
+            .Append(Updates > 0 ? " in the fit" : string.Empty)
             .Append(culture, $", seed {Seed}");
         return text.ToString();
     }
 
     /// <summary>Calculates each tracked variable at each position the sampler kept.</summary>
-    internal static Posterior FromChains(IReadOnlyList<TrackedVariable> tracked, ChainResult[] chains, ulong seed)
+    internal static Posterior FromChains(
+        IReadOnlyList<TrackedVariable> tracked, ChainResult[] chains, ulong seed, CancellationToken cancellationToken)
     {
-        // [variable][chain], with the elements of each draw side by side.
-        var values = tracked
-            .Select(variable => chains
-                .Select(chain => new double[chain.Positions.Length * variable.Value.Length])
-                .ToArray())
-            .ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+        var variables = VariableDraws.Allocate(tracked, chains.Length, chains[0].Positions.Length);
 
-        Parallel.For(0, chains.Length, chain =>
+        var options = new ParallelOptions { CancellationToken = cancellationToken };
+        Parallel.For(0, chains.Length, options, chain =>
         {
             var evaluator = new GraphEvaluator([.. tracked.Select(static variable => variable.Value)]);
             var positions = chains[chain].Positions;
 
             for (var draw = 0; draw < positions.Length; draw++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 evaluator.Forward(positions[draw]);
 
                 for (var variable = 0; variable < tracked.Count; variable++)
                 {
-                    var value = evaluator.Value(variable);
-                    value.CopyTo(values[variable][chain].AsSpan(draw * value.Length));
+                    variables[variable].Record(chain, draw, evaluator.Value(variable));
                 }
             }
         });
 
         return new Posterior(
-            [.. tracked.Select((variable, i) =>
-                new VariableDraws(variable.Name, variable.Value.Length, values[i], variable.Interval))],
+            variables,
             [.. chains.Select(static chain => chain.Statistics)],
             logWeights: null,
             seed,
@@ -283,18 +294,11 @@ public sealed class PosteriorVariable
     /// <summary>The draws of one element, separately for each chain.</summary>
     public IReadOnlyList<double[]> ByChain(int element = 0)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(element);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(element, Length);
-
+        CheckElement(element);
         return [.. Chains.Select(chain =>
         {
             var draws = new double[chain.Length / Length];
-
-            for (var i = 0; i < draws.Length; i++)
-            {
-                draws[i] = chain[(i * Length) + element];
-            }
-
+            CopyElement(chain, element, draws);
             return draws;
         })];
     }
@@ -303,7 +307,33 @@ public sealed class PosteriorVariable
     /// The draws of one element from all the chains together. If the posterior is weighted, use them with
     /// <see cref="Posterior.Weights"/>.
     /// </summary>
-    public double[] Draws(int element = 0) => [.. ByChain(element).SelectMany(static chain => chain)];
+    public double[] Draws(int element = 0)
+    {
+        CheckElement(element);
+        var perChain = Chains[0].Length / Length;
+        var result = new double[checked(Chains.Length * perChain)];
+
+        for (var chain = 0; chain < Chains.Length; chain++)
+        {
+            CopyElement(Chains[chain], element, result.AsSpan(chain * perChain, perChain));
+        }
+
+        return result;
+    }
+
+    private void CheckElement(int element)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(element);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(element, Length);
+    }
+
+    private void CopyElement(double[] chain, int element, Span<double> draws)
+    {
+        for (var i = 0; i < draws.Length; i++)
+        {
+            draws[i] = chain[(i * Length) + element];
+        }
+    }
 
     /// <summary>Estimates and diagnostics for one element.</summary>
     public ElementSummary Summary(int element = 0)

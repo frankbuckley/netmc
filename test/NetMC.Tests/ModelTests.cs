@@ -27,6 +27,16 @@ public class ModelTests
     }
 
     [Fact]
+    public void A_parameter_must_fit_in_the_remaining_position_vector()
+    {
+        _model.Normal("x", 0, 1);
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => _model.Normal("too many", 0, 1, new Dimension("group", Array.MaxLength)));
+        Assert.Equal(1, _model.Compile().Dimension);
+    }
+
+    [Fact]
     public void Data_must_match_the_length_of_its_distribution()
     {
         var mean = _model.Normal("mean", 0, 1, new Dimension("group", 3));
@@ -92,6 +102,33 @@ public class ModelTests
         _model.Normal("x", 0, 1);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => _model.Sample(draws, tune, chains, targetAccept));
+    }
+
+    [Fact]
+    public void Extracted_draws_are_independent_copies_in_chain_order()
+    {
+        _model.Normal("x", 0, 1, new Dimension("group", 2));
+        var fit = _model.Sample(draws: 10, tune: 20, chains: 2, seed: 1);
+        var x = fit["x"];
+        var chains = x.ByChain(1);
+        var draws = x.Draws(1);
+
+        Assert.Equal(chains[0], draws[..10]);
+        Assert.Equal(chains[1], draws[10..]);
+        Assert.NotEqual(x.Draws(0), draws);
+        draws[0] = double.NaN;
+        chains[1][0] = double.NaN;
+        Assert.All(fit.Keep("x")["x"].Draws(1), static value => Assert.True(double.IsFinite(value)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => x.Draws(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => x.Draws(2));
+    }
+
+    [Fact]
+    public void Draw_storage_checks_vector_sizes_before_allocating()
+    {
+        var vector = _model.Normal("x", 0, 1, new Dimension("group", 2));
+        Assert.Throws<OverflowException>(
+            () => VariableDraws.Allocate([new TrackedVariable("x", vector)], 1, (int.MaxValue / 2) + 1));
     }
 
     [Fact]

@@ -41,11 +41,7 @@ internal static class Reweighting
         var draws = checked(fitted.Draws * repeats);
         var updates = checked(fitted.Updates + 1);
 
-        var values = tracked
-            .Select(variable => Enumerable.Range(0, fitted.Chains)
-                .Select(_ => new double[checked(draws * variable.Value.Length)])
-                .ToArray())
-            .ToArray();
+        var variables = VariableDraws.Allocate(tracked, fitted.Chains, draws);
 
         var tasks = new Task<double[]>[fitted.Chains];
 
@@ -71,8 +67,7 @@ internal static class Reweighting
         }
 
         return new Posterior(
-            [.. tracked.Select((variable, i) =>
-                new VariableDraws(variable.Name, variable.Value.Length, values[i], variable.Interval))],
+            variables,
             fitted.AllStatistics,
             hasData || fitted.IsWeighted ? logWeights : null,
             seed,
@@ -144,8 +139,7 @@ internal static class Reweighting
 
                     for (var variable = 0; variable < tracked.Count; variable++)
                     {
-                        var value = outputs.Value(variable + 1);
-                        value.CopyTo(values[variable][chain].AsSpan(index * value.Length));
+                        variables[variable].Record(chain, index, outputs.Value(variable + 1));
                     }
                 }
             }
