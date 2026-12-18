@@ -15,7 +15,8 @@ An unknown smooth curve is an expression too. [`Hsgp`](../src/NetMC/GaussianProc
 by a weighted sum of fixed sine waves. The sampler sees only the weights, and each weight's prior says how much the
 curve can wiggle at that frequency. When many inputs repeat in a call to `curve.At(ages)`, the graph uses one row
 of wave heights per distinct age. An index restores the children's original order, and the backward pass adds
-their contributions to the gradient at each age.
+their contributions to the gradient at each age. To share a calculation that combines the input and the height,
+pass it to `At` as in [GrowthCurve](../samples/GrowthCurve/Program.cs). Each child still has a separate likelihood term.
 
 ## 2. Every parameter gets an unbounded scale
 

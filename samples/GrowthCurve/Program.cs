@@ -12,7 +12,7 @@ const int FirstMonth = 24;
 const int LastMonth = 96;
 
 var random = new Random(1);
-int[] ages = [.. Enumerable.Range(0, Children).Select(_ => random.Next(FirstMonth, LastMonth + 1))];
+double[] ages = [.. Enumerable.Range(0, Children).Select(_ => random.Next(FirstMonth, LastMonth + 1))];
 int[] scores = [.. ages.Select(age => SimulateScore(TrueShare(age), concentration: 12))];
 
 var model = new Model();
@@ -30,18 +30,14 @@ var amplitude = model.HalfNormal("amplitude", 0.5);
 var departure = model.GaussianProcess(
     "departure", Hsgp.ForDomain(FirstMonth, LastMonth, shortest: 8, longest: 40), lengthScale, amplitude);
 
-// Evaluate the curve once per month. Children of the same age share a mean but each has a separate score.
-double[] months = [.. Enumerable.Range(FirstMonth, LastMonth - FirstMonth + 1)];
-int[] monthOfChild = [.. ages.Select(age => age - FirstMonth)];
-var mean = Curve(months)[monthOfChild];
-
 // Children of the same age differ, so scores vary more than 60 tosses of a coin would.
+// At builds Share over the distinct ages. Each child still contributes a separate score.
 var concentration = model.LogNormal("concentration", Math.Log(10), 1);
-model.BetaBinomial("score", Questions, mean, concentration, observed: scores);
+model.BetaBinomial("score", Questions, departure.At(ages, Share), concentration, observed: scores);
 
 // The sampler evaluates this prediction only at the positions it keeps.
 double[] reportAges = [24, 36, 48, 60, 72, 84, 96];
-model.Deterministic("curve", Questions * Curve(reportAges));
+model.Deterministic("curve", Questions * departure.At(reportAges, Share));
 
 // When the amplitude is large, a small change in the wave weights can move the curve a long way.
 // A higher target acceptance probability helps NUTS take small enough steps there.
@@ -63,7 +59,7 @@ Console.WriteLine(
     $"{posterior.Divergences} divergences, highest R-hat {summaries.Max(row => row.RHat):F3}, "
     + $"lowest effective sample size {summaries.Min(row => row.EffectiveSampleSize):F0}");
 
-Expr Curve(double[] at) => Sigmoid(intercept + (slope * at) + departure.At(at));
+Expr Share(Expr age, Expr offset) => Sigmoid(intercept + (slope * age) + offset);
 
 static double TrueShare(double age) => 1 / (1 + Math.Exp(3 - (0.065 * (age - 24)) - (0.6 * Math.Sin((age - 24) / 14))));
 
