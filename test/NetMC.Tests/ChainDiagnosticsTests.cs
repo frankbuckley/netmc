@@ -86,6 +86,116 @@ public class ChainDiagnosticsTests
     public void Chains_of_different_lengths_are_rejected() =>
         Assert.Throws<ArgumentException>(() => ChainDiagnostics.SplitRHat([new double[10], new double[11]]));
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.7)]
+    public void Equal_weights_do_not_change_the_effective_sample_size(double correlation)
+    {
+        var chains = Autoregressive(correlation);
+        var weights = EqualWeights(chains);
+
+        Assert.Equal(
+            1, ChainDiagnostics.EffectiveSampleSize(chains, weights) / ChainDiagnostics.EffectiveSampleSize(chains), 1e-9);
+    }
+
+    /// <summary>
+    /// Draws from Normal(0, 2), weighted by the probability they give an observation of 1.5 with a standard deviation
+    /// of 1. The weighted draws follow Normal(1.2, sqrt 0.8). For normal distributions the variance of a weighted mean
+    /// has a closed form: here it is that of 0.8502 times as many independent draws from Normal(1.2, sqrt 0.8).
+    /// </summary>
+    [Fact]
+    public void Weighted_independent_draws_have_the_known_effective_sample_size()
+    {
+        double[][] chains = [.. Autoregressive(correlation: 0).Select(static chain => chain.Select(static x => 2 * x).ToArray())];
+        double[][] weights = [.. chains.Select(static chain =>
+            chain.Select(static x => Math.Exp(-0.5 * (1.5 - x) * (1.5 - x))).ToArray())];
+
+        Assert.Equal(0.8502203974271352, ChainDiagnostics.EffectiveSampleSize(chains, weights) / (Chains * Draws), 0.085);
+    }
+
+    /// <summary>An update repeats each draw of the fit. Five copies of a draw say no more than one.</summary>
+    [Fact]
+    public void Copies_of_a_draw_do_not_count_as_independent()
+    {
+        var chains = Autoregressive(correlation: 0);
+        double[][] copied = [.. chains.Select(static chain => chain.SelectMany(static x => Enumerable.Repeat(x, 5)).ToArray())];
+
+        Assert.Equal(1, ChainDiagnostics.EffectiveSampleSize(copied, EqualWeights(copied)) / (Chains * Draws), 0.15);
+    }
+
+    /// <summary>
+    /// One draw has a share of the weight, and the others divide the rest equally. The weighted mean of independent
+    /// draws with one variance is as precise as the mean of (Σw)² / Σw² draws of equal weight: Owen (2013), equation
+    /// 9.13. Measured from the weighted mean alone, the heavy draw would seem to have almost no error.
+    /// </summary>
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(0.9)]
+    [InlineData(0.999)]
+    [InlineData(1 - 1e-9)]
+    public void A_draw_with_most_of_the_weight_limits_the_effective_sample_size(double share)
+    {
+        var chains = Autoregressive(correlation: 0);
+        var others = (Chains * Draws) - 1;
+        double[][] weights = [.. chains.Select(chain => Enumerable.Repeat((1 - share) / others, chain.Length).ToArray())];
+        weights[2][1234] = share;
+        var expected = 1 / ((share * share) + ((1 - share) * (1 - share) / others));
+
+        Assert.Equal(1, ChainDiagnostics.EffectiveSampleSize(chains, weights) / expected, 0.05);
+    }
+
+    /// <summary>The second weight, if any, is too small to change the total of the weights.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1e-20)]
+    [InlineData(double.Epsilon)]
+    public void A_draw_with_all_the_weight_is_worth_one_draw(double weightOfAnother)
+    {
+        var chains = Autoregressive(correlation: 0);
+        double[][] weights = [.. chains.Select(static chain => new double[chain.Length])];
+        weights[1][10] = 1;
+        weights[3][40] = weightOfAnother;
+
+        Assert.Equal(1, ChainDiagnostics.EffectiveSampleSize(chains, weights));
+    }
+
+    [Fact]
+    public void A_draw_without_weight_is_ignored_even_if_it_is_not_a_number()
+    {
+        var chains = Autoregressive(correlation: 0);
+        double[][] weights = [.. chains.Select(static chain => chain.Select(static (_, i) => i % 3 == 0 ? 0.0 : 1.0).ToArray())];
+        var expected = ChainDiagnostics.EffectiveSampleSize(chains, weights);
+        double[][] withGaps = [.. chains.Select(static chain => chain.Select(static (x, i) => i % 3 == 0 ? double.NaN : x).ToArray())];
+
+        Assert.True(expected > 0.5 * Chains * Draws);
+        Assert.Equal(expected, ChainDiagnostics.EffectiveSampleSize(withGaps, weights));
+    }
+
+    [Fact]
+    public void Draws_with_no_weight_at_all_have_no_effective_sample_size()
+    {
+        double[][] chains = [[1, 2, 3, 4, 5], [2, 3, 4, 5, 6]];
+
+        Assert.Equal(double.NaN, ChainDiagnostics.EffectiveSampleSize(chains, [new double[5], new double[5]]));
+    }
+
+    [Fact]
+    public void Weights_that_do_not_fit_the_draws_are_rejected()
+    {
+        double[][] chains = [[1, 2, 3, 4, 5], [2, 3, 4, 5, 6]];
+
+        Assert.Throws<ArgumentException>(() => ChainDiagnostics.EffectiveSampleSize(chains, [new double[5]]));
+        Assert.Throws<ArgumentException>(
+            () => ChainDiagnostics.EffectiveSampleSize(chains, [new double[5], new double[4]]));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => ChainDiagnostics.EffectiveSampleSize(chains, [[1, 1, 1, 1, 1], [1, -1, 1, 1, 1]]));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => ChainDiagnostics.EffectiveSampleSize(chains, [[1, 1, 1, 1, 1], [1, double.NaN, 1, 1, 1]]));
+    }
+
+    private static double[][] EqualWeights(double[][] chains) =>
+        [.. chains.Select(static chain => Enumerable.Repeat(2.5, chain.Length).ToArray())];
+
     /// <summary>Chains in which each draw is correlated with the last, with a standard normal distribution.</summary>
     private static double[][] Autoregressive(double correlation)
     {

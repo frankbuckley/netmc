@@ -3,14 +3,15 @@
 The aim is a library that can automate Bayesian analyses in .NET and update estimates as new data arrives. These steps
 are in the proposed order.
 
-1. **Updating without refitting.** Let a model mark which parameters belong to a population and which to one member of
-   it. Fit the population with NUTS, save the draws, and update one member's estimate from them when data arrives.
-2. **Correlated effects.** Add the zero-sum normal, LKJ and multivariate normal distributions, and a Cholesky
+1. **Correlated effects.** Add the zero-sum normal, LKJ and multivariate normal distributions, and a Cholesky
    factorisation with a gradient.
-3. **More distributions.** Add the truncated normal, inverse-gamma, half-Cauchy, Bernoulli, negative binomial and
+2. **More distributions.** Add the truncated normal, inverse-gamma, half-Cauchy, Bernoulli, negative binomial and
    Dirichlet-multinomial.
-4. **Automated checks.** Add prior and posterior prediction, PSIS-LOO, rank-normalised diagnostics, simulation-based
+3. **Automated checks.** Add prior and posterior prediction, PSIS-LOO, rank-normalised diagnostics, simulation-based
    calibration, and export to ArviZ.
+4. **Updates that last.** An update loses draws each time data rules some out, so a long series of updates ends with
+   too few. Smooth the weights and report the PSIS diagnostic. When it says the draws are too few, resample them and
+   move each with a few NUTS steps, as [Chopin (2002)](https://doi.org/10.1093/biomet/89.3.539) describes.
 5. **Exact Gaussian processes.**
 
 ## Performance

@@ -78,6 +78,50 @@ internal sealed class RandomSource
         }
     }
 
+    /// <summary>The logarithm of a gamma-distributed number with a scale of 1.</summary>
+    /// <remarks>
+    /// Marsaglia and Tsang (2000), "A simple method for generating gamma variables",
+    /// https://doi.org/10.1145/358407.358414. For a shape below 1, the paper multiplies a draw for shape + 1 by a uniform
+    /// number to the power 1 / shape. A small shape makes that product round to zero, so this returns its logarithm.
+    /// </remarks>
+    public double NextLogGamma(double shape)
+    {
+        if (!(shape > 0) || double.IsPositiveInfinity(shape))
+        {
+            return double.NaN;
+        }
+
+        if (shape < 1)
+        {
+            // 1 - NextDouble() is above zero, so its logarithm is finite.
+            return NextLogGamma(shape + 1) + (Math.Log(1 - NextDouble()) / shape);
+        }
+
+        var d = shape - (1.0 / 3);
+        var c = 1 / Math.Sqrt(9 * d);
+
+        while (true)
+        {
+            var x = NextNormal();
+            var v = 1 + (c * x);
+
+            if (v <= 0)
+            {
+                continue;
+            }
+
+            v = v * v * v;
+            var u = 1 - NextDouble();
+            var squared = x * x;
+
+            // The first test accepts most draws without calculating a logarithm.
+            if (u < 1 - (0.0331 * squared * squared) || Math.Log(u) < (0.5 * squared) + (d * (1 - v + Math.Log(v))))
+            {
+                return Math.Log(d * v);
+            }
+        }
+    }
+
     private static ulong SplitMix64(ref ulong state)
     {
         state += 0x9E3779B97F4A7C15;

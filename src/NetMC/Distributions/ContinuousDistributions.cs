@@ -15,6 +15,20 @@ public sealed class Normal(Expr mean, Expr sd) : Distribution
 
     /// <inheritdoc/>
     public override Expr LogDensity(Expr value) => s_logConstant - Log(sd) - (0.5 * Square((value - mean) / sd));
+
+    internal override Expr[] Parameters => [mean, sd];
+
+    internal override void Draw(RandomSource random, GraphEvaluator parameters, Span<double> values)
+    {
+        var means = parameters.Value(0);
+        var sds = parameters.Value(1);
+
+        for (var i = 0; i < values.Length; i++)
+        {
+            var spread = Element(sds, i);
+            values[i] = spread > 0 ? Element(means, i) + (spread * random.NextNormal()) : double.NaN;
+        }
+    }
 }
 
 /// <summary>The positive half of a normal distribution centred on zero, often used as a prior for a scale.</summary>
@@ -30,6 +44,19 @@ public sealed class HalfNormal(Expr scale) : Distribution
 
     /// <inheritdoc/>
     public override Expr LogDensity(Expr value) => s_logConstant - Log(scale) - (0.5 * Square(value / scale));
+
+    internal override Expr[] Parameters => [scale];
+
+    internal override void Draw(RandomSource random, GraphEvaluator parameters, Span<double> values)
+    {
+        var scales = parameters.Value(0);
+
+        for (var i = 0; i < values.Length; i++)
+        {
+            var spread = Element(scales, i);
+            values[i] = spread > 0 ? spread * Math.Abs(random.NextNormal()) : double.NaN;
+        }
+    }
 }
 
 /// <summary>
@@ -51,6 +78,18 @@ public sealed class LogNormal(Expr meanOfLog, Expr sdOfLog) : Distribution
     {
         var log = Log(value);
         return _log.LogDensity(log) - log;
+    }
+
+    internal override Expr[] Parameters => _log.Parameters;
+
+    internal override void Draw(RandomSource random, GraphEvaluator parameters, Span<double> values)
+    {
+        _log.Draw(random, parameters, values);
+
+        for (var i = 0; i < values.Length; i++)
+        {
+            values[i] = Math.Exp(values[i]);
+        }
     }
 
     internal override void CheckObserved(Constant observed)
@@ -77,4 +116,24 @@ public sealed class Beta(Expr alpha, Expr beta) : Distribution
     public override Expr LogDensity(Expr value) =>
         ((alpha - 1) * Log(value)) + ((beta - 1) * LogOneMinus(value))
         + LogGamma(alpha + beta) - LogGamma(alpha) - LogGamma(beta);
+
+    internal override Expr[] Parameters => [alpha, beta];
+
+    /// <summary>
+    /// Draws two gamma numbers, x with shape alpha and y with shape beta. Then x / (x + y) follows the beta distribution.
+    /// </summary>
+    internal override void Draw(RandomSource random, GraphEvaluator parameters, Span<double> values)
+    {
+        var alphas = parameters.Value(0);
+        var betas = parameters.Value(1);
+
+        for (var i = 0; i < values.Length; i++)
+        {
+            var logX = random.NextLogGamma(Element(alphas, i));
+            var logY = random.NextLogGamma(Element(betas, i));
+
+            // The same ratio, from the logarithms: x and y can be too small to hold as numbers.
+            values[i] = 1 / (1 + Math.Exp(logY - logX));
+        }
+    }
 }

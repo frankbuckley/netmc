@@ -92,6 +92,110 @@ public static class ChainDiagnostics
         }
     }
 
+    /// <summary>
+    /// The effective sample size of weighted draws: the number of independent draws of equal weight that would estimate
+    /// the mean as precisely.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A weighted mean is one average divided by another. Its error is close to the average of weight × (draw - mean),
+    /// divided by the average weight: see Owen (2013), "Monte Carlo theory, methods and examples", section 9.2,
+    /// https://artowen.su.domains/mc/. The effective sample size of those products therefore allows both for uneven
+    /// weights and for correlation between successive draws. With equal weights, the result is the same as without them.
+    /// </para>
+    /// <para>
+    /// That estimate measures each draw from the weighted mean, so it fails when one draw has most of the weight: the
+    /// draw sets the mean itself, and seems to have no error. Section 9.3 of the book warns of this. The heaviest draw
+    /// alone gives the mean a variance of its share of the weight, squared, times the variance of the draws. The result
+    /// is therefore never more than 1 / share², before the allowance for correlation, and it is 1 when one draw has all
+    /// the weight.
+    /// </para>
+    /// </remarks>
+    /// <param name="chains">The draws of one quantity from each chain, all the same length.</param>
+    /// <param name="weights">The weight of each draw, zero or more. They need not add up to 1.</param>
+    public static double EffectiveSampleSize(IReadOnlyList<double[]> chains, IReadOnlyList<double[]> weights)
+    {
+        ArgumentNullException.ThrowIfNull(chains);
+        ArgumentNullException.ThrowIfNull(weights);
+
+        if (weights.Count != chains.Count || chains.Where((chain, i) => chain.Length != weights[i].Length).Any())
+        {
+            throw new ArgumentException("Every draw must have a weight.", nameof(weights));
+        }
+
+        var total = 0.0;
+        var heaviest = 0.0;
+        var mean = 0.0;
+
+        for (var chain = 0; chain < chains.Count; chain++)
+        {
+            for (var i = 0; i < chains[chain].Length; i++)
+            {
+                var weight = weights[chain][i];
+
+                if (!(weight >= 0))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(weights), weight, "A weight cannot be negative.");
+                }
+
+                // A draw without weight is skipped, not multiplied by zero: it may not be a number.
+                if (weight > 0)
+                {
+                    total += weight;
+                    heaviest = Math.Max(heaviest, weight);
+                    mean += weight * chains[chain][i];
+                }
+            }
+        }
+
+        mean /= total;
+
+        if (!double.IsFinite(mean))
+        {
+            // No draw has weight, a weight is infinite, or a draw with weight is not a number.
+            return double.NaN;
+        }
+
+        if (heaviest == total)
+        {
+            // One draw has all the weight, as far as a double can tell. The products below would all be zero or
+            // rounding error, and they would say nothing.
+            return 1;
+        }
+
+        var products = new double[chains.Count][];
+        var variance = 0.0;
+        var squares = 0.0;
+        var count = 0;
+
+        for (var chain = 0; chain < chains.Count; chain++)
+        {
+            products[chain] = new double[chains[chain].Length];
+            count += products[chain].Length;
+
+            for (var i = 0; i < products[chain].Length; i++)
+            {
+                if (weights[chain][i] > 0)
+                {
+                    var fromMean = chains[chain][i] - mean;
+                    var product = weights[chain][i] / total * fromMean;
+                    products[chain][i] = product;
+                    variance += product * fromMean;
+                    squares += product * product;
+                }
+            }
+        }
+
+        // If successive draws were independent, the variance of the weighted mean would be the sum of the squared
+        // products, so the draws would be worth variance / squares equal draws. The heaviest draw sets the limit.
+        var share = heaviest / total;
+        var worth = Math.Min(variance / squares, 1 / (share * share));
+
+        // Successive products are correlated as the draws are, which changes the variance of their sum by
+        // count / (their effective sample size).
+        return worth * EffectiveSampleSize(products) / count;
+    }
+
     /// <summary>The average variance within chains, and an estimate of the total that includes their differences.</summary>
     private static (double Within, double Total) Variances(List<double[]> chains)
     {

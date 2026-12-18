@@ -27,3 +27,4 @@ jobs:
       - run: dotnet test --solution NetMC.slnx -c Release --no-build
       - run: dotnet run --project samples/QuickStart -c Release --no-build
       - run: dotnet run --project samples/GrowthCurve -c Release --no-build
+      - run: dotnet run --project samples/Updating -c Release --no-build

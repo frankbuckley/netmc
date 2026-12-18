@@ -5,16 +5,163 @@ using System.Text;
 namespace NetMC;
 
 /// <summary>Draws from a posterior distribution, with checks on how well the sampler worked.</summary>
+/// <remarks>
+/// Draws from <see cref="Model.Sample"/> all count the same. Draws from <see cref="Model.Update"/> have weights, and
+/// every estimate here allows for them.
+/// </remarks>
 public sealed class Posterior
 {
     private readonly List<PosteriorVariable> _variables;
     private readonly DrawStatistics[][] _statistics;
+    private readonly double[][]? _weights;
 
-    internal Posterior(IReadOnlyList<TrackedVariable> tracked, ChainResult[] chains, ulong seed)
+    // The log of each draw's weight is known only up to a constant. Null means that every draw weighs the same.
+    internal Posterior(
+        IReadOnlyList<VariableDraws> variables,
+        DrawStatistics[][] statistics,
+        double[][]? logWeights,
+        ulong seed,
+        int updates)
     {
         Seed = seed;
-        _statistics = [.. chains.Select(static chain => chain.Statistics)];
+        Updates = updates;
+        _statistics = statistics;
+        LogWeights = logWeights;
+        _weights = logWeights is null ? null : Normalise(logWeights);
+        _variables = [.. variables.Select(variable => new PosteriorVariable(variable, _weights))];
+        Draws = variables[0].Chains[0].Length / variables[0].Length;
+    }
 
+    /// <summary>
+    /// The seed that reproduces these draws from the same model and settings. An update also needs the same fit.
+    /// </summary>
+    public ulong Seed { get; }
+
+    /// <summary>The number of chains.</summary>
+    public int Chains => _statistics.Length;
+
+    /// <summary>The number of draws in each chain.</summary>
+    public int Draws { get; }
+
+    /// <summary>Whether the draws have weights, as those from <see cref="Model.Update"/> do when it is given data.</summary>
+    public bool IsWeighted => _weights is not null;
+
+    /// <summary>The parameters and deterministic quantities, in the order the model added them.</summary>
+    public IReadOnlyList<PosteriorVariable> Variables => _variables;
+
+    /// <summary>
+    /// The number of draws whose simulation broke down. It should be zero. For an update, it counts the fit's draws.
+    /// </summary>
+    public int Divergences => _statistics.Sum(static chain => chain.Count(static draw => draw.Diverged));
+
+    internal double[][]? LogWeights { get; }
+
+    internal DrawStatistics[][] AllStatistics => _statistics;
+
+    /// <summary>
+    /// How many updates lie between these draws and the fit: 0 for the fit itself. An update uses it to take random
+    /// numbers that no earlier step took, so that one seed can serve the fit and every update.
+    /// </summary>
+    internal int Updates { get; }
+
+    /// <summary>The draws of one variable.</summary>
+    public PosteriorVariable this[string name] =>
+        _variables.Find(variable => variable.Name == name)
+        ?? throw new KeyNotFoundException($"The model has no parameter or deterministic quantity named '{name}'.");
+
+    /// <summary>Reads draws that <see cref="Save(string)"/> wrote.</summary>
+    /// <exception cref="InvalidDataException">The file does not hold draws that this version can read.</exception>
+    public static Posterior Load(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Load(stream);
+    }
+
+    /// <summary>Reads draws that <see cref="Save(Stream)"/> wrote.</summary>
+    /// <exception cref="InvalidDataException">The stream does not hold draws that this version can read.</exception>
+    public static Posterior Load(Stream stream) => SavedDraws.Read(stream);
+
+    /// <summary>Writes the draws to a file as JSON, so that another program can use them without fitting again.</summary>
+    public void Save(string path)
+    {
+        using var stream = File.Create(path);
+        Save(stream);
+    }
+
+    /// <summary>Writes the draws as JSON.</summary>
+    public void Save(Stream stream) => SavedDraws.Write(this, stream);
+
+    /// <summary>
+    /// The same draws, with only the named variables, in the order given. An update needs the values that describe
+    /// the population and not those of every member the fit had, so keeping only those makes a much smaller file.
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">The draws have no variable with one of the names.</exception>
+    public Posterior Keep(params string[] names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+
+        if (names.Length == 0)
+        {
+            throw new ArgumentException("Name at least one variable to keep.", nameof(names));
+        }
+
+        return new Posterior(
+            [.. names.Distinct().Select(name => this[name].AsDraws())],
+            _statistics,
+            LogWeights,
+            Seed,
+            Updates);
+    }
+
+    /// <summary>
+    /// What the sampler did to make each draw of a chain. For an update, these describe the fit it started from.
+    /// </summary>
+    public IReadOnlyList<DrawStatistics> Statistics(int chain) => _statistics[chain];
+
+    /// <summary>
+    /// The weight of each draw, in the order of <see cref="PosteriorVariable.Draws"/>. The weights add up to 1.
+    /// </summary>
+    public double[] Weights() => _weights is null
+        ? [.. Enumerable.Repeat(1.0 / (Chains * Draws), Chains * Draws)]
+        : [.. _weights.SelectMany(static chain => chain)];
+
+    /// <summary>Estimates and diagnostics for each element of each variable.</summary>
+    public IReadOnlyList<ElementSummary> Summary() =>
+        [.. _variables.SelectMany(static variable => Enumerable.Range(0, variable.Length).Select(variable.Summary))];
+
+    /// <summary>The summary as a table.</summary>
+    public override string ToString()
+    {
+        var rows = Summary();
+        var width = Math.Max("variable".Length, rows.Max(static row => row.Name.Length));
+        var text = new StringBuilder();
+        var culture = CultureInfo.InvariantCulture;
+
+        // R-hat compares chains of equal draws, so weighted draws have none.
+        text.Append("variable".PadRight(width))
+            .Append("       mean         sd         5%        95%      ess")
+            .AppendLine(IsWeighted ? string.Empty : "   r-hat");
+
+        foreach (var row in rows)
+        {
+            text.Append(row.Name.PadRight(width))
+                .Append(culture, $" {row.Mean,10:G4} {row.StandardDeviation,10:G4}")
+                .Append(culture, $" {row.Lower,10:G4} {row.Upper,10:G4}")
+                .Append(culture, $" {row.EffectiveSampleSize,8:F0}")
+                .AppendLine(IsWeighted ? string.Empty : string.Create(culture, $" {row.RHat,7:F3}"));
+        }
+
+        text.Append(culture, $"{Chains} chains of {Draws} ")
+            .Append(IsWeighted ? "weighted draws" : "draws")
+            .Append(culture, $", {Divergences} divergences")
+            .Append(IsWeighted ? " in the fit" : string.Empty)
+            .Append(culture, $", seed {Seed}");
+        return text.ToString();
+    }
+
+    /// <summary>Calculates each tracked variable at each position the sampler kept.</summary>
+    internal static Posterior FromChains(IReadOnlyList<TrackedVariable> tracked, ChainResult[] chains, ulong seed)
+    {
         // [variable][chain], with the elements of each draw side by side.
         var values = tracked
             .Select(variable => chains
@@ -39,71 +186,78 @@ public sealed class Posterior
             }
         });
 
-        _variables = [.. tracked.Select((variable, i) =>
-            new PosteriorVariable(variable.Name, variable.Value.Length, values[i]))];
+        return new Posterior(
+            [.. tracked.Select((variable, i) =>
+                new VariableDraws(variable.Name, variable.Value.Length, values[i], variable.Interval))],
+            [.. chains.Select(static chain => chain.Statistics)],
+            logWeights: null,
+            seed,
+            updates: 0);
     }
 
-    /// <summary>The seed that reproduces these draws from the same model and settings.</summary>
-    public ulong Seed { get; }
-
-    /// <summary>The number of chains.</summary>
-    public int Chains => _statistics.Length;
-
-    /// <summary>The number of draws kept from each chain.</summary>
-    public int Draws => _statistics[0].Length;
-
-    /// <summary>The parameters and deterministic quantities, in the order the model added them.</summary>
-    public IReadOnlyList<PosteriorVariable> Variables => _variables;
-
-    /// <summary>The number of draws whose simulation broke down. It should be zero.</summary>
-    public int Divergences => _statistics.Sum(static chain => chain.Count(static draw => draw.Diverged));
-
-    /// <summary>The draws of one variable.</summary>
-    public PosteriorVariable this[string name] =>
-        _variables.Find(variable => variable.Name == name)
-        ?? throw new KeyNotFoundException($"The model has no parameter or deterministic quantity named '{name}'.");
-
-    /// <summary>What the sampler did to make each draw of a chain.</summary>
-    public IReadOnlyList<DrawStatistics> Statistics(int chain) => _statistics[chain];
-
-    /// <summary>Estimates and diagnostics for each element of each variable.</summary>
-    public IReadOnlyList<ElementSummary> Summary() =>
-        [.. _variables.SelectMany(static variable => Enumerable.Range(0, variable.Length).Select(variable.Summary))];
-
-    /// <summary>The summary as a table.</summary>
-    public override string ToString()
+    /// <summary>
+    /// Weights that add up to 1. Subtracting the highest log weight first keeps every exponential in range.
+    /// </summary>
+    private static double[][] Normalise(double[][] logWeights)
     {
-        var rows = Summary();
-        var width = Math.Max("variable".Length, rows.Max(static row => row.Name.Length));
-        var text = new StringBuilder();
-        var culture = CultureInfo.InvariantCulture;
+        var highest = double.NegativeInfinity;
+        var allValid = true;
 
-        text.Append("variable".PadRight(width))
-            .AppendLine("       mean         sd         5%        95%      ess   r-hat");
-
-        foreach (var row in rows)
+        foreach (var chain in logWeights)
         {
-            text.Append(row.Name.PadRight(width))
-                .Append(culture, $" {row.Mean,10:G4} {row.StandardDeviation,10:G4}")
-                .Append(culture, $" {row.Lower,10:G4} {row.Upper,10:G4}")
-                .AppendLine(culture, $" {row.EffectiveSampleSize,8:F0} {row.RHat,7:F3}");
+            foreach (var logWeight in chain)
+            {
+                // NaN compares as neither higher nor lower, so a maximum alone would pass over it.
+                allValid &= logWeight < double.PositiveInfinity;
+                highest = Math.Max(highest, logWeight);
+            }
         }
 
-        text.Append(culture, $"{Chains} chains of {Draws} draws, {Divergences} divergences, seed {Seed}");
-        return text.ToString();
+        if (!allValid || double.IsNegativeInfinity(highest))
+        {
+            throw new ArgumentException(
+                "At least one draw must have a weight above zero, and no weight can be infinite or NaN.",
+                nameof(logWeights));
+        }
+
+        var weights = logWeights.Select(chain =>
+        {
+            var result = new double[chain.Length];
+
+            for (var i = 0; i < result.Length; i++)
+            {
+                result[i] = Math.Exp(chain[i] - highest);
+            }
+
+            return result;
+        }).ToArray();
+
+        var total = weights.Sum(static chain => TensorPrimitives.Sum<double>(chain));
+
+        foreach (var chain in weights)
+        {
+            TensorPrimitives.Divide(chain, total, chain);
+        }
+
+        return weights;
     }
 }
 
 /// <summary>The posterior draws of one scalar or vector.</summary>
 public sealed class PosteriorVariable
 {
-    private readonly double[][] _chains;
+    private readonly double[][]? _weights;
 
-    internal PosteriorVariable(string name, int length, double[][] chains)
+    internal PosteriorVariable(VariableDraws draws, double[][]? weights)
     {
-        Name = name;
-        Length = length;
-        _chains = chains;
+        Name = draws.Name;
+        Length = draws.Length;
+        Chains = draws.Chains;
+        Interval = draws.Interval;
+        _weights = weights;
+
+        // Made here, so that an interval that cannot hold waves is found when the draws are loaded.
+        Approximation = Interval is null ? null : new Hsgp(Interval.Centre, Interval.HalfWidth, waves: Length);
     }
 
     /// <summary>The name given in the model.</summary>
@@ -112,13 +266,27 @@ public sealed class PosteriorVariable
     /// <summary>The number of elements.</summary>
     public int Length { get; }
 
+    /// <summary>The draws: [chain], with the elements of each draw side by side.</summary>
+    internal double[][] Chains { get; }
+
+    /// <summary>
+    /// Where a curve's sine waves lie, if the elements are the weights of those waves, one for each. Otherwise null.
+    /// </summary>
+    internal WaveInterval? Interval { get; }
+
+    /// <summary>The waves in <see cref="Interval"/> that the elements weigh, or null if they are not weights.</summary>
+    internal Hsgp? Approximation { get; }
+
+    /// <summary>The draws and what describes them, without the weights of the posterior they are part of.</summary>
+    internal VariableDraws AsDraws() => new(Name, Length, Chains, Interval);
+
     /// <summary>The draws of one element, separately for each chain.</summary>
     public IReadOnlyList<double[]> ByChain(int element = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(element);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(element, Length);
 
-        return [.. _chains.Select(chain =>
+        return [.. Chains.Select(chain =>
         {
             var draws = new double[chain.Length / Length];
 
@@ -131,24 +299,45 @@ public sealed class PosteriorVariable
         })];
     }
 
-    /// <summary>The draws of one element from all the chains together.</summary>
+    /// <summary>
+    /// The draws of one element from all the chains together. If the posterior is weighted, use them with
+    /// <see cref="Posterior.Weights"/>.
+    /// </summary>
     public double[] Draws(int element = 0) => [.. ByChain(element).SelectMany(static chain => chain)];
 
     /// <summary>Estimates and diagnostics for one element.</summary>
     public ElementSummary Summary(int element = 0)
     {
         var chains = ByChain(element);
+        var name = Length == 1 ? Name : $"{Name}[{element}]";
         double[] draws = [.. chains.SelectMany(static chain => chain)];
-        Array.Sort(draws);
+
+        if (_weights is null)
+        {
+            Array.Sort(draws);
+
+            return new ElementSummary(
+                name,
+                TensorPrimitives.Average<double>(draws),
+                Math.Sqrt(Statistics.Variance(draws)),
+                Statistics.Quantile(draws, 0.05),
+                Statistics.Quantile(draws, 0.95),
+                ChainDiagnostics.EffectiveSampleSize(chains),
+                ChainDiagnostics.SplitRHat(chains));
+        }
+
+        double[] weights = [.. _weights.SelectMany(static chain => chain)];
+        var (mean, variance) = Statistics.WeightedMeanAndVariance(draws, weights);
+        Array.Sort(draws, weights);
 
         return new ElementSummary(
-            Length == 1 ? Name : $"{Name}[{element}]",
-            TensorPrimitives.Average<double>(draws),
-            Math.Sqrt(NetMC.Statistics.Variance(draws)),
-            NetMC.Statistics.Quantile(draws, 0.05),
-            NetMC.Statistics.Quantile(draws, 0.95),
-            ChainDiagnostics.EffectiveSampleSize(chains),
-            ChainDiagnostics.SplitRHat(chains));
+            name,
+            mean,
+            Math.Sqrt(variance),
+            Statistics.WeightedQuantile(draws, weights, 0.05),
+            Statistics.WeightedQuantile(draws, weights, 0.95),
+            ChainDiagnostics.EffectiveSampleSize(chains, _weights),
+            double.NaN);
     }
 }
 
@@ -158,8 +347,11 @@ public sealed class PosteriorVariable
 /// <param name="StandardDeviation">The posterior standard deviation.</param>
 /// <param name="Lower">The 5% quantile.</param>
 /// <param name="Upper">The 95% quantile.</param>
-/// <param name="EffectiveSampleSize">See <see cref="ChainDiagnostics.EffectiveSampleSize"/>.</param>
-/// <param name="RHat">See <see cref="ChainDiagnostics.SplitRHat"/>.</param>
+/// <param name="EffectiveSampleSize">
+/// The number of independent draws of equal weight that would estimate the mean as precisely. See
+/// <see cref="ChainDiagnostics"/>.
+/// </param>
+/// <param name="RHat">See <see cref="ChainDiagnostics.SplitRHat"/>. It is NaN for weighted draws.</param>
 public sealed record ElementSummary(
     string Name,
     double Mean,

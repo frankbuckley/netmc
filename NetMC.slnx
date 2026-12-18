@@ -8,5 +8,6 @@
   <Folder Name="/samples/">
     <Project Path="samples/GrowthCurve/GrowthCurve.csproj" />
     <Project Path="samples/QuickStart/QuickStart.csproj" />
+    <Project Path="samples/Updating/Updating.csproj" />
   </Folder>
 </Solution>

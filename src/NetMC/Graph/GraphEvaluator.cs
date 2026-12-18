@@ -42,11 +42,16 @@ internal sealed class GraphEvaluator
         }
     }
 
-    /// <summary>The value of an output after <see cref="Forward"/>.</summary>
+    /// <summary>The value of an output after <see cref="Forward(ReadOnlySpan{double})"/>.</summary>
     public ReadOnlySpan<double> Value(int output) => _values[_outputs[output]];
 
     /// <summary>Calculates every expression, inputs before the expressions that use them.</summary>
-    public void Forward(ReadOnlySpan<double> position)
+    public void Forward(ReadOnlySpan<double> position) => Forward(position, fitted: default);
+
+    /// <summary>Calculates every expression for one draw of an earlier fit.</summary>
+    /// <param name="position">The values of the parameters.</param>
+    /// <param name="fitted">The values that each <see cref="FittedExpr"/> takes from the draw.</param>
+    public void Forward(ReadOnlySpan<double> position, ReadOnlySpan<double> fitted)
     {
         for (var i = 0; i < _order.Length; i++)
         {
@@ -57,6 +62,9 @@ internal sealed class GraphEvaluator
                 case ParameterExpr parameter:
                     position.Slice(parameter.Offset, parameter.Length).CopyTo(_values[i]);
                     break;
+                case FittedExpr value:
+                    fitted.Slice(value.Offset, value.Length).CopyTo(_values[i]);
+                    break;
                 default:
                     _order[i].Forward(_inputValues[i], _values[i]);
                     break;
@@ -66,7 +74,7 @@ internal sealed class GraphEvaluator
 
     /// <summary>
     /// Writes the gradient of the first output, which must be a scalar, with respect to the position. Call
-    /// <see cref="Forward"/> first.
+    /// <see cref="Forward(ReadOnlySpan{double})"/> first.
     /// </summary>
     /// <remarks>
     /// This is reverse-mode differentiation. Going backwards, an expression has collected a contribution from

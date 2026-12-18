@@ -48,6 +48,34 @@ Check three things in the results:
 - **R-hat** compares chains that started in different places. It should be below about 1.01.
 - **Effective sample size** says how many independent draws the sample is worth. Aim for at least 400.
 
+## 6. An update reuses the draws
+
+When data arrives about one more member of a population, the fit already holds most of the answer. `new Model(fit)`
+starts a model from it. In that model, `Fitted("spread")` stands for a value the fit estimated, and a parameter is new:
+one the fit did not have, such as the level of a child who joined later. The expressions of the fitted model belong to
+that model, so the new one rejects them.
+
+[`Reweighting`](../src/NetMC/Sampling/Reweighting.cs) then goes through the fit's draws. For each one it draws the new
+parameters from their priors, and gives the result a weight: the probability of the new data. This is importance
+sampling. It needs no gradient and no warm-up, so it takes milliseconds.
+
+The new parameters must be independent of the fit's draws. Each update therefore takes random numbers that neither the
+fit nor an earlier update used, even when they all have the same seed.
+
+The weights carry the new information, so every estimate in [`Posterior`](../src/NetMC/Posterior.cs) allows for them.
+They also change what the population values mean: a weighted draw of the spread has learned from the new member too.
+
+An update is exact as the number of draws grows. With the draws you have, check the effective sample size. It falls
+as the new data rules out more draws, and a low value means that a few draws carry most of the weight. Fit again when
+that happens.
+
+`Save` and `Load` keep draws in a JSON file between the fit and the update. `Keep` drops the variables that an update
+does not need.
+
+A fitted curve is the weights of its sine waves, and the weights mean nothing without the interval that the waves
+span. The draws keep the interval with the weights, in memory and in the file. `FittedGaussianProcess` then gives a
+later model the fit's own curve, and no program has to state the interval twice.
+
 ## How it is tested
 
 A faulty sampler usually still produces plausible numbers, so the tests compare it with known answers:
@@ -57,10 +85,13 @@ A faulty sampler usually still produces plausible numbers, so the tests compare 
 | Derivatives | Finite differences |
 | Densities and special functions | SciPy and Python's `math` module |
 | Posteriors | Exact answers, for models that have them |
+| Random draws from a distribution | SciPy's quantiles |
+| Updates | Exact answers, and a fit that includes the new data |
+| Estimates from weighted draws | NumPy, and the known precision of a weighted mean |
 | Gaussian processes | The exact kernel, and exact regression calculated in NumPy |
 | R-hat and effective sample size | ArviZ, and the theory for correlated sequences |
 | The simulation | Reversibility, and the expected change in error with step size |
 | NUTS | Exact draws of a difficult distribution, which its steps must leave unchanged |
 
 When you add an operation, add it to `GradientTests`. When you add a distribution, add reference values and, if it can
-be a prior, a test that samples it without data.
+be a prior, a test that samples it without data. If an update can draw from it, add it to `RandomDrawTests`.

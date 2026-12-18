@@ -5,7 +5,10 @@ namespace NetMC;
 // Each operation states its value and its derivative. Everything else in a model, including every distribution,
 // is built from these, so correct derivatives here give correct gradients everywhere.
 
-/// <summary>A model's free parameters on the unconstrained scale: a slice of the sampler's position.</summary>
+/// <summary>
+/// A model's free parameters: a slice of the position. NUTS holds them on the unconstrained scale. An update draws them
+/// from their priors, and holds the values themselves.
+/// </summary>
 internal sealed class ParameterExpr : Expr
 {
     public ParameterExpr(int offset, int length)
@@ -29,6 +32,29 @@ internal sealed class ParameterExpr : Expr
         ReadOnlySpan<double[]?> inputGradients)
     {
         // The evaluator copies the gradient out.
+    }
+}
+
+/// <summary>
+/// A value that an earlier fit estimated: a slice of the numbers taken from one of its draws. It changes from draw to
+/// draw, but nothing is estimated through it, so it has no gradient.
+/// </summary>
+internal sealed class FittedExpr(int offset, int length) : Expr(length)
+{
+    public int Offset => offset;
+
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
+    {
+        // The evaluator copies the fitted values in.
+    }
+
+    internal override void Backward(
+        ReadOnlySpan<double[]> inputs,
+        ReadOnlySpan<double> output,
+        ReadOnlySpan<double> outputGradient,
+        ReadOnlySpan<double[]?> inputGradients)
+    {
+        // A fitted value has no inputs to pass a gradient to.
     }
 }
 

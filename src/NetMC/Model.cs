@@ -21,8 +21,43 @@ public sealed class Model
 {
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
     private readonly List<TrackedVariable> _tracked = [];
+    private readonly Posterior? _fitted;
+    private readonly List<FittedInput> _fittedInputs = [];
+    private readonly List<NewParameter> _newParameters = [];
+
+    // The parameters and fitted values that this model made. An evaluator finds each by its place among them.
+    private readonly HashSet<Expr> _inputs = new(ReferenceEqualityComparer.Instance);
     private Expr _logDensity = 0;
     private int _parameterCount;
+    private int _fittedLength;
+    private bool _hasData;
+
+    /// <summary>Creates a model to fit with <see cref="Sample"/>.</summary>
+    public Model()
+    {
+    }
+
+    /// <summary>
+    /// Creates a model that adds parameters or data to one already fitted, for <see cref="Update"/>.
+    /// </summary>
+    /// <remarks>
+    /// Describe only what is new. <see cref="Fitted"/> gives the values that the fit estimated. A parameter added here
+    /// is one the fit did not have, such as the level of a new member of a group.
+    /// </remarks>
+    /// <param name="fitted">The draws of the fitted model, from <see cref="Sample"/> or <see cref="Posterior.Load(string)"/>.</param>
+    /// <example>
+    /// <code>
+    /// var member = new Model(posterior);
+    /// var level = member.Normal("level", member.Fitted("mean"), member.Fitted("sd"));
+    /// member.Normal("y", level, 1, observed: y);
+    /// var updated = member.Update();
+    /// </code>
+    /// </example>
+    public Model(Posterior fitted)
+    {
+        ArgumentNullException.ThrowIfNull(fitted);
+        _fitted = fitted;
+    }
 
     /// <summary>Adds a normally distributed parameter.</summary>
     public Expr Normal(string name, Expr mean, Expr sd, Dimension? dimension = null) =>
@@ -60,54 +95,86 @@ public sealed class Model
         Observe(name, new BetaBinomial(trials, mean, concentration), observed);
 
     /// <summary>Adds a smooth curve with a Gaussian process prior, centred on zero.</summary>
-    /// <remarks>The weights it samples are recorded as "<paramref name="name"/> weights".</remarks>
+    /// <remarks>
+    /// The weights it samples are recorded as "<paramref name="name"/> weights". The draws keep the interval of
+    /// <paramref name="approximation"/> with them, so that <see cref="FittedGaussianProcess"/> can give the same curve
+    /// to a later model.
+    /// </remarks>
     /// <param name="name">A name for the curve.</param>
     /// <param name="approximation">The inputs the curve covers, and how finely it can vary.</param>
     /// <param name="lengthScale">How far apart two inputs must be for the curve to change much between them.</param>
     /// <param name="amplitude">The prior standard deviation of the curve's height.</param>
     public GaussianProcess GaussianProcess(string name, Hsgp approximation, Expr lengthScale, Expr amplitude)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        CheckCurve(name, lengthScale, amplitude);
         ArgumentNullException.ThrowIfNull(approximation);
-        ArgumentNullException.ThrowIfNull(lengthScale);
-        ArgumentNullException.ThrowIfNull(amplitude);
-        ArgumentOutOfRangeException.ThrowIfNotEqual(lengthScale.Length, 1);
-        ArgumentOutOfRangeException.ThrowIfNotEqual(amplitude.Length, 1);
 
         // Sampling standard normal weights and scaling them avoids a funnel between the weights and the amplitude.
-        var weights = Normal($"{name} weights", 0, 1, new Dimension("wave", approximation.Waves));
+        var weights = Parameter(
+            WeightsName(name),
+            new Normal(0, 1),
+            new Dimension("wave", approximation.Waves),
+            new WaveInterval(approximation.Centre, approximation.HalfWidth));
+
         return new GaussianProcess(approximation, approximation.WeightScales(lengthScale, amplitude) * weights);
+    }
+
+    /// <summary>
+    /// The curve that the fitted model estimated with <see cref="GaussianProcess"/>, for use at any input that the
+    /// fitted model's approximation covers.
+    /// </summary>
+    /// <remarks>
+    /// The draws hold the approximation's interval with the curve's weights, so the curve here has the waves that the
+    /// fit used. For a later update to use the curve too, record the weights as they are:
+    /// <c>model.Deterministic("curve weights", model.Fitted("curve weights"))</c>.
+    /// </remarks>
+    /// <param name="name">The curve's name in the fitted model.</param>
+    /// <param name="lengthScale">The length scale: its value from <see cref="Fitted"/>, unless the fit fixed it.</param>
+    /// <param name="amplitude">The amplitude: its value from <see cref="Fitted"/>, unless the fit fixed it.</param>
+    /// <exception cref="KeyNotFoundException">The fitted model recorded no weights for a curve of that name.</exception>
+    /// <exception cref="ArgumentException">What the fitted model recorded by that name is not a curve's weights.</exception>
+    public GaussianProcess FittedGaussianProcess(string name, Expr lengthScale, Expr amplitude)
+    {
+        CheckCurve(name, lengthScale, amplitude);
+
+        var approximation = FittedVariable(WeightsName(name)).Approximation ?? throw new ArgumentException(
+            $"The fitted model's '{WeightsName(name)}' are not the weights of a curve that GaussianProcess added.",
+            nameof(name));
+
+        return new GaussianProcess(
+            approximation, approximation.WeightScales(lengthScale, amplitude) * Fitted(WeightsName(name)));
+    }
+
+    /// <summary>
+    /// The value that the fitted model estimated for one of its parameters or deterministic quantities. It takes the
+    /// value of each of the fit's draws in turn.
+    /// </summary>
+    /// <remarks>
+    /// The result of <see cref="Update"/> holds only what this model records. To see how the new data changes a fitted
+    /// value, record it: <c>model.Deterministic("spread", model.Fitted("spread"))</c>.
+    /// </remarks>
+    /// <param name="name">The name the fitted model gave it.</param>
+    /// <exception cref="KeyNotFoundException">The fitted model recorded nothing by that name.</exception>
+    public Expr Fitted(string name)
+    {
+        var variable = FittedVariable(name);
+
+        if (_fittedInputs.Find(input => ReferenceEquals(input.Variable, variable)) is { } known)
+        {
+            return known.Value;
+        }
+
+        var value = new FittedExpr(_fittedLength, variable.Length);
+        _fittedLength += variable.Length;
+        _fittedInputs.Add(new FittedInput(variable, value));
+        _inputs.Add(value);
+        return value;
     }
 
     /// <summary>Adds a parameter to estimate, with <paramref name="prior"/> as its prior distribution.</summary>
     /// <returns>The parameter, for use in the rest of the model.</returns>
-    public Expr Parameter(string name, Distribution prior, Dimension? dimension = null)
-    {
-        ArgumentNullException.ThrowIfNull(prior);
-        var length = dimension?.Length ?? prior.Length;
-        ArgumentOutOfRangeException.ThrowIfLessThan(length, 1, nameof(dimension));
-
-        if (prior.Length != 1 && prior.Length != length)
-        {
-            throw new ArgumentException(
-                $"The prior has length {prior.Length}, but the dimension has length {length}.", nameof(prior));
-        }
-
-        var unconstrained = new ParameterExpr(_parameterCount, length);
-        var (value, logJacobian) = Transform.Constrain(unconstrained, prior.Support);
-        var logDensity = Sum(prior.LogDensity(value));
-
-        if (logJacobian is not null)
-        {
-            logDensity += Sum(logJacobian);
-        }
-
-        AddName(name);
-        _parameterCount += length;
-        _logDensity += logDensity;
-        _tracked.Add(new TrackedVariable(name, value));
-        return value;
-    }
+    public Expr Parameter(string name, Distribution prior, Dimension? dimension = null) =>
+        Parameter(name, prior, dimension, interval: null);
 
     /// <summary>Adds data, with <paramref name="likelihood"/> as the distribution it came from.</summary>
     public void Observe(string name, Distribution likelihood, Constant observed)
@@ -126,6 +193,7 @@ public sealed class Model
         var logDensity = Sum(likelihood.LogDensity(observed));
         AddName(name);
         _logDensity += logDensity;
+        _hasData = true;
     }
 
     /// <summary>Records a calculated quantity with the draws, so that it has a posterior of its own.</summary>
@@ -134,14 +202,23 @@ public sealed class Model
     {
         ArgumentNullException.ThrowIfNull(value);
         AddName(name);
-        _tracked.Add(new TrackedVariable(name, value));
+
+        // The weights of a fitted curve, recorded as they are, still weigh the same waves. Anything calculated from
+        // them does not.
+        var interval = _fittedInputs.Find(input => ReferenceEquals(input.Value, value))?.Variable.Interval;
+        _tracked.Add(new TrackedVariable(name, value, interval));
         return value;
     }
 
     /// <summary>
     /// The log posterior density, up to a constant, over the unconstrained parameters. Create one for each thread.
     /// </summary>
-    public ILogDensity Compile() => new CompiledLogDensity(_logDensity, _parameterCount);
+    public ILogDensity Compile()
+    {
+        CheckNotFromAFit();
+        CheckInputs();
+        return new CompiledLogDensity(_logDensity, _parameterCount);
+    }
 
     /// <summary>Draws from the posterior with the No-U-Turn Sampler.</summary>
     /// <param name="draws">The draws to keep from each chain.</param>
@@ -163,14 +240,188 @@ public sealed class Model
         ulong? seed = null,
         CancellationToken cancellationToken = default)
     {
+        CheckNotFromAFit();
+
         if (_parameterCount == 0)
         {
             throw new InvalidOperationException("The model has no parameters to sample.");
         }
 
+        CheckInputs();
         var settings = new SamplerSettings(draws, tune, chains, targetAccept, maxTreeDepth, seed ?? RandomSource.NewSeed());
-        var results = Sampler.Run(Compile, settings, cancellationToken);
-        return new Posterior(_tracked, results, settings.Seed);
+
+        // Each chain needs a log density of its own. The model was checked above, so they need not check it again.
+        var results = Sampler.Run(
+            () => new CompiledLogDensity(_logDensity, _parameterCount), settings, cancellationToken);
+        return Posterior.FromChains(_tracked, results, settings.Seed);
+    }
+
+    /// <summary>
+    /// Updates the fit this model was created from for the parameters and data added here, without sampling again.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each draw of the fit is given a weight: the probability it gives the new data. A new parameter is drawn from its
+    /// prior. The answer approaches the one from fitting everything together as the number of draws grows.
+    /// </para>
+    /// <para>
+    /// An update takes milliseconds, but it suits only data that says little compared with the fit, such as the scores
+    /// of one more person. Check the effective sample size in the result as you would after sampling. If it is low,
+    /// raise <paramref name="drawsEach"/>, or fit again with the new data.
+    /// </para>
+    /// </remarks>
+    /// <param name="drawsEach">
+    /// The values of the new parameters to draw for each draw of the fit. A model without new parameters uses each draw
+    /// of the fit once.
+    /// </param>
+    /// <param name="seed">
+    /// A seed that makes the result repeatable, or null to choose one at random. It can be the seed of the fit, or of an
+    /// earlier update: each update takes random numbers that no step before it used.
+    /// </param>
+    /// <param name="cancellationToken">Stops the update early.</param>
+    /// <returns>The new parameters and deterministic quantities, with a weight for each draw.</returns>
+    public Posterior Update(int drawsEach = 10, ulong? seed = null, CancellationToken cancellationToken = default)
+    {
+        var fitted = _fitted ?? throw new InvalidOperationException(
+            "This model was not created from a fit, so there is nothing to update. Call Sample to fit it.");
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(drawsEach, 1);
+
+        if (_tracked.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "The model records nothing. Add a parameter, or record a fitted value with Deterministic.");
+        }
+
+        CheckInputs();
+
+        return Reweighting.Run(
+            fitted,
+            _fittedInputs,
+            _newParameters,
+            _logDensity,
+            _hasData,
+            _tracked,
+            drawsEach,
+            seed ?? RandomSource.NewSeed(),
+            cancellationToken);
+    }
+
+    /// <summary>The name under which the draws hold the weights of a curve's waves.</summary>
+    private static string WeightsName(string curve) => $"{curve} weights";
+
+    private static void CheckCurve(string name, Expr lengthScale, Expr amplitude)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(lengthScale);
+        ArgumentNullException.ThrowIfNull(amplitude);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(lengthScale.Length, 1);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(amplitude.Length, 1);
+    }
+
+    /// <summary>
+    /// Adds a parameter. <paramref name="interval"/> says where a curve's waves lie, if the parameter is their weights.
+    /// </summary>
+    private Expr Parameter(string name, Distribution prior, Dimension? dimension, WaveInterval? interval)
+    {
+        ArgumentNullException.ThrowIfNull(prior);
+        var length = dimension?.Length ?? prior.Length;
+        ArgumentOutOfRangeException.ThrowIfLessThan(length, 1, nameof(dimension));
+
+        if (prior.Length != 1 && prior.Length != length)
+        {
+            throw new ArgumentException(
+                $"The prior has length {prior.Length}, but the dimension has length {length}.", nameof(prior));
+        }
+
+        var parameter = new ParameterExpr(_parameterCount, length);
+        Expr value = parameter;
+
+        if (_fitted is null)
+        {
+            (value, var logJacobian) = Transform.Constrain(parameter, prior.Support);
+            var logDensity = Sum(prior.LogDensity(value));
+
+            if (logJacobian is not null)
+            {
+                logDensity += Sum(logJacobian);
+            }
+
+            AddName(name);
+            _logDensity += logDensity;
+        }
+        else
+        {
+            // An update draws a new parameter from its prior. That needs neither an unbounded scale nor the prior's
+            // density, only a distribution that can be drawn from.
+            _ = prior.Parameters;
+            AddName(name);
+            _newParameters.Add(new NewParameter(name, parameter, prior));
+        }
+
+        _parameterCount += length;
+        _inputs.Add(parameter);
+        _tracked.Add(new TrackedVariable(name, value, interval));
+        return value;
+    }
+
+    private PosteriorVariable FittedVariable(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        var fitted = _fitted ?? throw new InvalidOperationException(
+            "This model was not created from a fit, so it has no fitted values. Pass the fit's draws to the constructor.");
+
+        return fitted[name];
+    }
+
+    private void CheckNotFromAFit()
+    {
+        if (_fitted is not null)
+        {
+            throw new InvalidOperationException(
+                "This model adds to a fit, so NUTS cannot sample it. Call Update to weigh the fit's draws.");
+        }
+    }
+
+    /// <summary>
+    /// Throws if the model uses a parameter or a fitted value that another model made. An evaluator finds each of them
+    /// by its place among this model's own, so one from elsewhere would take the value of something else, with no error.
+    /// </summary>
+    private void CheckInputs()
+    {
+        var pending = new Stack<Expr>([_logDensity, .. _tracked.Select(static variable => variable.Value)]);
+
+        foreach (var parameter in _newParameters)
+        {
+            foreach (var input in parameter.Prior.Parameters)
+            {
+                pending.Push(input);
+            }
+        }
+
+        var seen = new HashSet<Expr>(ReferenceEqualityComparer.Instance);
+
+        while (pending.TryPop(out var expression))
+        {
+            if (!seen.Add(expression))
+            {
+                continue;
+            }
+
+            if (expression is ParameterExpr or FittedExpr && !_inputs.Contains(expression))
+            {
+                throw new InvalidOperationException(
+                    "The model uses a parameter or a fitted value of another model. A model can use only its own. "
+                    + "For a value that a fit estimated, create the model from the fit's draws and call Fitted with "
+                    + "the value's name.");
+            }
+
+            foreach (var input in expression.Inputs)
+            {
+                pending.Push(input);
+            }
+        }
     }
 
     private void AddName(string name)
@@ -199,4 +450,7 @@ public sealed class Model
 }
 
 /// <summary>A variable whose value is kept for every draw.</summary>
-internal sealed record TrackedVariable(string Name, Expr Value);
+/// <param name="Name">The name given in the model.</param>
+/// <param name="Value">What to calculate for each draw.</param>
+/// <param name="Interval">Where a curve's waves lie, if the value is the weights of those waves. Otherwise null.</param>
+internal sealed record TrackedVariable(string Name, Expr Value, WaveInterval? Interval = null);
