@@ -141,12 +141,21 @@ public sealed class GaussianProcess
     /// The height of the curve at each input. Call it again for other inputs of the same curve, such as ages to predict.
     /// </summary>
     /// <remarks>Repeated inputs can share work in one call. The result keeps their order and repetitions.</remarks>
-    public Expr At(params ReadOnlySpan<double> inputs)
+    public Expr At(params ReadOnlySpan<double> inputs) => At(inputs, transform: null);
+
+    /// <summary>Combines each input and its height, then returns the results in observation order.</summary>
+    /// <param name="inputs">The inputs in observation order.</param>
+    /// <param name="transform">
+    /// Called once when building the model, with the distinct inputs in order of first appearance and their heights.
+    /// Return one value per distinct input, as in <c>(age, h) => Sigmoid(intercept + slope * age + h)</c>.
+    /// Pass null for the heights themselves. Apply observation-specific effects to the returned expression.
+    /// </param>
+    public Expr At(ReadOnlySpan<double> inputs, Func<Expr, Expr, Expr>? transform)
     {
         // Prediction grids are often strictly increasing, so we can skip building the index.
         if (StrictlyIncreasing(inputs))
         {
-            return Heights(inputs);
+            return ValuesAt(inputs);
         }
 
         var rowOf = new Dictionary<double, int>();
@@ -154,28 +163,51 @@ public sealed class GaussianProcess
         {
             rowOf.TryAdd(input, rowOf.Count);
 
-            // Indexing costs a pass over every input in each direction. Keep the direct product
-            // when we can already tell that fewer than a quarter of its rows would be saved.
-            if (rowOf.Count > 0.75 * inputs.Length)
+            // Indexing costs a pass over every input in each direction. For heights alone, keep
+            // the direct product if fewer than a quarter of its rows would be saved.
+            if (transform is null && rowOf.Count > 0.75 * inputs.Length)
             {
-                return Heights(inputs);
+                return ValuesAt(inputs);
             }
         }
 
+        if (rowOf.Count == inputs.Length)
+        {
+            return ValuesAt(inputs);
+        }
+
         var distinct = new double[rowOf.Count];
+        foreach (var (input, row) in rowOf)
+        {
+            distinct[row] = input;
+        }
+
         var rows = new int[inputs.Length];
         for (var i = 0; i < inputs.Length; i++)
         {
-            var row = rowOf[inputs[i]];
-            distinct[row] = inputs[i];
-            rows[i] = row;
+            rows[i] = rowOf[inputs[i]];
         }
 
         // Indexing restores the input order and adds each observation's gradient to its row.
-        return Heights(distinct)[rows];
-    }
+        return ValuesAt(distinct)[rows];
 
-    private Expr Heights(ReadOnlySpan<double> inputs) => Dot(_approximation.WavesAt(inputs), _weights);
+        Expr ValuesAt(ReadOnlySpan<double> at)
+        {
+            var heights = Dot(_approximation.WavesAt(at), _weights);
+            if (transform is null)
+            {
+                return heights;
+            }
+
+            var result = transform(new Constant(at), heights);
+            if (result is null || result.Length != at.Length)
+            {
+                throw new ArgumentException("Return one value per distinct input.", nameof(transform));
+            }
+
+            return result;
+        }
+    }
 
     private static bool StrictlyIncreasing(ReadOnlySpan<double> inputs)
     {
