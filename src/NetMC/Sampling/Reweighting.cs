@@ -15,9 +15,10 @@ internal sealed record NewParameter(string Name, ParameterExpr Value, Distributi
 /// prior gives the second. Weighting every draw by the probability it gives the new data supplies the third.
 /// </para>
 /// <para>
-/// The fit must cover the values that the new data favours. When a few draws carry nearly all the weight, check
-/// the effective sample size for each estimate. Chopin (2002), https://doi.org/10.1093/biomet/89.3.539,
-/// describes how to move the draws when that happens. NetMC does not do that yet, so fit again instead.
+/// The fit must cover the values that the new data favours. Otherwise a few draws carry nearly all the weight. The
+/// posterior smooths the largest weights, and its Pareto k says when they are too uneven to trust: see
+/// <see cref="ParetoSmoothing"/>. Chopin (2002), https://doi.org/10.1093/biomet/89.3.539, describes how to move the
+/// draws when that happens. NetMC does not do that yet, so fit again instead.
 /// </para>
 /// </remarks>
 internal static class Reweighting

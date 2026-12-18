@@ -36,6 +36,23 @@ internal static class SpecialFunctions
         return double.IsPositiveInfinity(sum) ? sum : Math.Log(sum) * (x / (sum - 1));
     }
 
+    /// <summary>
+    /// exp(x) - 1, accurate when x is small. Subtracting 1 from exp(x) loses digits. The factor x / log(exp(x)) puts
+    /// back what rounding exp(x) lost. See Higham (2002), "Accuracy and Stability of Numerical Algorithms", 1.14.1.
+    /// </summary>
+    public static double ExpMinusOne(double x)
+    {
+        var power = Math.Exp(x);
+
+        if (power == 1)
+        {
+            return x;
+        }
+
+        var difference = power - 1;
+        return difference == -1 || double.IsPositiveInfinity(power) ? difference : difference * (x / Math.Log(power));
+    }
+
     /// <summary>log(1 - x) for each x, accurate even when 1 - x rounds to 1.</summary>
     public static void LogOneMinus(ReadOnlySpan<double> x, Span<double> result)
     {

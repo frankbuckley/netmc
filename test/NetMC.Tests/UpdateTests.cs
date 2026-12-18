@@ -1,3 +1,4 @@
+using System.Globalization;
 using static NetMC.Functions;
 
 namespace NetMC.Tests;
@@ -52,6 +53,78 @@ public class UpdateTests
 
         Assert.Equal(1, updated.Weights().Count(static weight => weight > 0));
         Assert.Equal(1, updated["m"].Summary().EffectiveSampleSize);
+        Assert.Equal(double.PositiveInfinity, updated.ParetoK);
+        Assert.Contains("Fit again with all the data.", updated.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The weights are likelihoods of a normal observation, so none can exceed the likelihood at its peak. Weights
+    /// with an upper limit have a tail of negative shape.
+    /// </summary>
+    [Fact]
+    public void Data_that_the_fit_expects_gives_reliable_weights()
+    {
+        var model = new Model(Fit(static random => 2 * random.NextNormal()));
+        model.Normal("y", model.Deterministic("m", model.Fitted("m")), 1, observed: 1.5);
+        var updated = model.Update(seed: 1);
+
+        Assert.True(updated.ParetoK < 0, $"Pareto k is {updated.ParetoK}.");
+        Assert.True(updated.HasReliableWeights);
+        Assert.DoesNotContain("Fit again", updated.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// An observation of 2.5 with a standard deviation of 0.1 favours values that only about 1 draw in 160 of a
+    /// standard normal fit reaches. ArviZ gives Pareto k from 6 to 8 for twenty such fits of 10,000 draws.
+    /// </summary>
+    [Fact]
+    public void Data_far_out_in_the_tail_of_the_fit_gives_weights_that_cannot_be_trusted()
+    {
+        var model = new Model(Fit(static random => random.NextNormal()));
+        model.Normal("y", model.Deterministic("m", model.Fitted("m")), 0.1, observed: 2.5);
+        var updated = model.Update(seed: 1);
+
+        Assert.True(updated.ParetoK > 0.7, $"Pareto k is {updated.ParetoK}.");
+        Assert.False(updated.HasReliableWeights);
+        Assert.Contains(
+            "Pareto k should be no more than 0.70. A few draws carry too much of the weight for these estimates to be "
+                + "reliable. Fit again with all the data.",
+            updated.ToString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_the_largest_weights_of_an_update_are_smoothed()
+    {
+        var model = new Model(Fit(static random => random.NextNormal()));
+        model.Normal("y", model.Deterministic("m", model.Fitted("m")), 0.5, observed: 1);
+        var updated = model.Update(seed: 1);
+        var raw = RawWeights(updated);
+        var smoothed = updated.Weights();
+
+        // Normalising scales every weight in the same way. Smoothing changes some of the largest as well.
+        var lowest = Array.IndexOf(raw, raw.Min());
+        var scale = smoothed[lowest] / raw[lowest];
+        var isChanged = raw.Select((weight, i) => Math.Abs((smoothed[i] / weight / scale) - 1) > 1e-9).ToArray();
+        var lowestChanged = raw.Where((_, i) => isChanged[i]).Min();
+
+        // No smoothed weight can exceed the largest, so the largest itself may be unchanged.
+        Assert.InRange(isChanged.Count(static changed => changed), 1, raw.Length / 5);
+        Assert.All(
+            raw.Where((_, i) => !isChanged[i]),
+            weight => Assert.True(weight < lowestChanged || weight == raw.Max()));
+        Assert.Equal(1, smoothed.Sum(), 1e-14);
+    }
+
+    [Fact]
+    public void Draws_without_weights_have_no_Pareto_k()
+    {
+        var fit = Fit(static random => random.NextNormal());
+        var model = new Model(fit);
+        model.Normal("level", model.Fitted("m"), 1);
+
+        Assert.Equal(double.NaN, fit.ParetoK);
+        Assert.Equal(double.NaN, model.Update(seed: 1).ParetoK);
     }
 
     [Fact]
@@ -142,13 +215,14 @@ public class UpdateTests
         }
     }
 
+    /// <summary>The weights before smoothing, which a later update multiplies.</summary>
     [Fact]
     public void Each_repeat_gets_the_weight_of_its_fitted_draw_times_its_own_likelihood()
     {
         var first = new Model(Fit(static random => random.NextNormal(), chains: 2, draws: 5));
         first.Normal("y", first.Deterministic("m", first.Fitted("m")), 1, observed: 1);
         var weighted = first.Update(seed: 1);
-        var previous = weighted.Weights();
+        var previous = RawWeights(weighted);
 
         var next = new Model(weighted);
         var level = next.Normal("level", next.Fitted("m"), 1);
@@ -157,7 +231,7 @@ public class UpdateTests
         var expected = updated["level"].Draws().Select((x, i) => previous[i / 3] * Math.Exp(-0.5 * x * x)).ToArray();
         var total = expected.Sum();
 
-        Assert.All(updated.Weights(), (weight, i) => Assert.Equal(expected[i] / total, weight, 1e-15));
+        Assert.All(RawWeights(updated), (weight, i) => Assert.Equal(expected[i] / total, weight, 1e-15));
     }
 
     [Fact]
@@ -492,9 +566,15 @@ public class UpdateTests
     {
         var model = new Model(Fit(static random => random.NextNormal(), draws: 50));
         model.Normal("y", model.Deterministic("m", model.Fitted("m")), 1, observed: 0.5);
-        var table = model.Update(seed: 1).ToString();
+        var updated = model.Update(seed: 1);
+        var table = updated.ToString();
 
-        Assert.Contains("4 chains of 50 weighted draws, 0 divergences in the fit, seed 1", table, StringComparison.Ordinal);
+        Assert.Contains(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"4 chains of 50 weighted draws, Pareto k {updated.ParetoK:F2}, 0 divergences in the fit, seed 1"),
+            table,
+            StringComparison.Ordinal);
         Assert.DoesNotContain("r-hat", table, StringComparison.Ordinal);
         Assert.Equal(double.NaN, model.Update(seed: 1)["m"].Summary().RHat);
     }
@@ -605,6 +685,16 @@ public class UpdateTests
             () => model.Update(cancellationToken: new CancellationToken(canceled: true)));
         Assert.ThrowsAny<OperationCanceledException>(
             () => model.Update(drawsEach: int.MaxValue, cancellationToken: new CancellationToken(canceled: true)));
+    }
+
+    /// <summary>The weights before smoothing, normalised to add up to 1.</summary>
+    internal static double[] RawWeights(Posterior posterior)
+    {
+        double[] logWeights = [.. posterior.LogWeights!.SelectMany(static chain => chain)];
+        var highest = logWeights.Max();
+        double[] weights = [.. logWeights.Select(logWeight => Math.Exp(logWeight - highest))];
+        var total = weights.Sum();
+        return [.. weights.Select(weight => weight / total)];
     }
 
     /// <summary>A fit of one scalar, "m", whose draws are exact and independent.</summary>

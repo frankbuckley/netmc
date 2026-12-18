@@ -9,8 +9,8 @@ are in the proposed order.
    Dirichlet-multinomial.
 3. **Automated checks.** Add prior and posterior prediction, PSIS-LOO, rank-normalised diagnostics, simulation-based
    calibration, and export to ArviZ.
-4. **Updates that last.** Successive updates can concentrate nearly all the weight on a few draws.
-   Smooth the weights and report the PSIS diagnostic. When too few draws carry the weight, resample them and
+4. **Updates that last.** Successive updates can concentrate nearly all the weight on a few draws. Pareto
+   smoothing now steadies the weights, and Pareto k says when too few draws carry them. Then resample the draws and
    move each with a few NUTS steps, as [Chopin (2002)](https://doi.org/10.1093/biomet/89.3.539) describes.
 5. **Exact Gaussian processes.**
 

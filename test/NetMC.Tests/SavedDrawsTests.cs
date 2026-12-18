@@ -154,6 +154,7 @@ public class SavedDrawsTests
         var updated = model.Update(seed: 2);
 
         Assert.Equal(updated.Weights(), updated.Keep("total").Weights());
+        Assert.Equal(updated.ParetoK, updated.Keep("total").ParetoK);
         Assert.Equal(updated["total"].Summary(), updated.Keep("total")["total"].Summary());
     }
 
@@ -307,6 +308,7 @@ public class SavedDrawsTests
         Assert.Equal(expected.IsWeighted, actual.IsWeighted);
         Assert.Equal(expected.Divergences, actual.Divergences);
         Assert.Equal(expected.Weights(), actual.Weights());
+        Assert.Equal(expected.ParetoK, actual.ParetoK);
         Assert.Equal(expected.Variables.Select(static variable => variable.Name), actual.Variables.Select(static variable => variable.Name));
 
         foreach (var variable in expected.Variables)

@@ -6,8 +6,9 @@ namespace NetMC;
 
 /// <summary>Draws from a posterior distribution, with checks on how well the sampler worked.</summary>
 /// <remarks>
-/// Draws from <see cref="Model.Sample"/> all count the same. An update with data assigns weights. Summaries use
-/// those weights automatically. Pair raw draws with <see cref="Weights"/> when calculating your own estimates.
+/// Draws from <see cref="Model.Sample"/> all count the same. An update with data assigns weights, and smooths the
+/// largest of them as <see cref="ParetoSmoothing"/> describes. Summaries use the smoothed weights automatically. Pair
+/// raw draws with <see cref="Weights"/> when calculating your own estimates, and check <see cref="ParetoK"/>.
 /// </remarks>
 public sealed class Posterior
 {
@@ -26,7 +27,17 @@ public sealed class Posterior
         Updates = updates;
         _statistics = statistics;
         LogWeights = logWeights;
-        _weights = logWeights is null ? null : Normalise(logWeights);
+        ParetoK = double.NaN;
+
+        if (logWeights is not null)
+        {
+            // Keep the weights as they are, so that a later update multiplies the exact ratios. Smooth them afresh
+            // each time, for the estimates.
+            Check(logWeights);
+            (var smoothed, ParetoK) = ParetoSmoothing.SmoothChains(logWeights);
+            _weights = Normalise(smoothed);
+        }
+
         Variables = [.. variables.Select(variable => new PosteriorVariable(variable, _weights))];
         Draws = variables[0].Chains[0].Length / variables[0].Length;
     }
@@ -39,6 +50,7 @@ public sealed class Posterior
         Draws = source.Draws;
         _statistics = source._statistics;
         LogWeights = source.LogWeights;
+        ParetoK = source.ParetoK;
         _weights = source._weights;
         Variables = [.. names.Distinct().Select(name => source[name])];
     }
@@ -66,7 +78,23 @@ public sealed class Posterior
     /// </summary>
     public int Divergences => _statistics.Sum(static chain => chain.Count(static draw => draw.Diverged));
 
+    /// <summary>
+    /// How heavy the tail of the weights is: the shape of a generalised Pareto distribution fitted to the largest. See
+    /// <see cref="ParetoSmoothing"/>. NaN if the draws are not weighted.
+    /// </summary>
+    /// <remarks>
+    /// Estimates are reliable if it is no more than <see cref="ParetoSmoothing.Threshold"/> for the number of draws,
+    /// and never above 0.7. Higher values mean that a few draws carry most of the weight. Fit again with all the data.
+    /// </remarks>
+    public double ParetoK { get; }
+
+    /// <summary>The log of each draw's weight before smoothing, known only up to a constant. Null if unweighted.</summary>
     internal double[][]? LogWeights { get; }
+
+    /// <summary>Whether the draws are unweighted, or the smoothed weights give reliable estimates.</summary>
+    internal bool HasReliableWeights => !IsWeighted || ParetoK <= ParetoKThreshold;
+
+    private double ParetoKThreshold => ParetoSmoothing.Threshold((long)Chains * Draws);
 
     internal DrawStatistics[][] AllStatistics => _statistics;
 
@@ -127,7 +155,8 @@ public sealed class Posterior
     public IReadOnlyList<DrawStatistics> Statistics(int chain) => Array.AsReadOnly(_statistics[chain]);
 
     /// <summary>
-    /// The weight of each draw, in the order of <see cref="PosteriorVariable.Draws"/>. The weights add up to 1.
+    /// The weight of each draw, in the order of <see cref="PosteriorVariable.Draws"/>. The weights add up to 1. The
+    /// largest are smoothed: see <see cref="ParetoSmoothing"/>.
     /// </summary>
     public double[] Weights()
     {
@@ -168,10 +197,18 @@ public sealed class Posterior
         }
 
         text.Append(culture, $"{Chains} chains of {Draws} ")
-            .Append(IsWeighted ? "weighted draws" : "draws")
+            .Append(IsWeighted ? string.Create(culture, $"weighted draws, Pareto k {ParetoK:F2}") : "draws")
             .Append(culture, $", {Divergences} divergences")
             .Append(Updates > 0 ? " in the fit" : string.Empty)
             .Append(culture, $", seed {Seed}");
+
+        if (!HasReliableWeights)
+        {
+            text.AppendLine()
+                .Append(culture, $"Pareto k should be no more than {ParetoKThreshold:F2}. A few draws carry too much ")
+                .Append("of the weight for these estimates to be reliable. Fit again with all the data.");
+        }
+
         return text.ToString();
     }
 
@@ -208,10 +245,8 @@ public sealed class Posterior
             updates: 0);
     }
 
-    /// <summary>
-    /// Weights that add up to 1. Subtracting the highest log weight first keeps every exponential in range.
-    /// </summary>
-    private static double[][] Normalise(double[][] logWeights)
+    /// <summary>Rejects log weights that give no draw any weight, or that are infinite or NaN.</summary>
+    private static void Check(double[][] logWeights)
     {
         var highest = double.NegativeInfinity;
         var allValid = true;
@@ -232,7 +267,14 @@ public sealed class Posterior
                 "At least one draw must have a weight above zero, and no weight can be infinite or NaN.",
                 nameof(logWeights));
         }
+    }
 
+    /// <summary>
+    /// Weights that add up to 1. Subtracting the highest log weight first keeps every exponential in range.
+    /// </summary>
+    private static double[][] Normalise(double[][] logWeights)
+    {
+        var highest = logWeights.Max(static chain => TensorPrimitives.Max<double>(chain));
         var weights = logWeights.Select(chain =>
         {
             var result = new double[chain.Length];

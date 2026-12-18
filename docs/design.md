@@ -57,7 +57,8 @@ Check three things in the results:
 
 NetMC uses the raw draws for these diagnostics. A constant quantity or a chain with fewer than four draws gives
 undefined diagnostics (`NaN`). Weighted summaries omit R-hat. Their effective sample size accounts for both the
-weights and correlation between draws. Divergences and sampler statistics always refer to the original fit.
+weights and correlation between draws, and Pareto k says whether the weights can be trusted at all: see section 6.
+Divergences and sampler statistics always refer to the original fit.
 
 ## 6. An update reuses the draws
 
@@ -78,7 +79,18 @@ The weights carry the new information, so every estimate in [`Posterior`](../src
 They also change what the population values mean: a weighted draw of the spread has learned from the new member too.
 
 Increasing `drawsEach` gives more draws of the new parameters for each fitted draw. It cannot recover regions the
-fit missed. Check the effective sample size for each estimate and fit again if too few fitted draws carry the weight.
+fit missed. If the new data favours values that the fit rarely reached, a few draws carry nearly all the weight, and
+the estimates depend on which few they happened to be.
+
+[`ParetoSmoothing`](../src/NetMC/Sampling/ParetoSmoothing.cs) guards against this, as
+[Vehtari et al. (2024)](https://jmlr.org/papers/v25/19-556.html) describe. It fits a generalised Pareto distribution
+to the largest weights and gives each the quantile of the fit that its rank expects. That steadies the estimates. The
+shape of the fit, `ParetoK`, says how heavy the tail of the weights is. For S draws the estimates are reliable when it
+is no more than 1 - 1 / log10(S), and never above 0.7. Above that, the summary says to fit again with all the data.
+Check the effective sample size for each estimate too.
+
+The posterior keeps the weights from before smoothing, in memory and in the file. A later update multiplies those
+exact ratios, and smooths the result afresh.
 
 `Save` and `Load` keep draws in a JSON file between the fit and the update. `Keep` drops unwanted variables but
 retains weights, sampler statistics and the seed. Treat the file as sensitive if the data is sensitive. Loading
@@ -99,6 +111,7 @@ A faulty sampler usually still produces plausible numbers, so the tests compare 
 | Posteriors | Exact answers, for models that have them |
 | Random draws from a distribution | SciPy's quantiles |
 | Updates | Exact answers, and a fit that includes the new data |
+| Pareto smoothing | ArviZ, and tails of known shape |
 | Estimates from weighted draws | NumPy, and the known precision of a weighted mean |
 | Gaussian processes | The exact kernel, and exact regression calculated in NumPy |
 | R-hat and effective sample size | ArviZ, and the theory for correlated sequences |

@@ -56,9 +56,10 @@ Console.WriteLine(ninth.Update(seed: 1));
 ```
 
 `Update` draws the new group's deviation from its prior and weights each draw by the likelihood of the new data.
-The summary uses those weights. If you work with the raw draws, pair them with `Weights()` in the same order.
-Check the effective sample size for each estimate. If just a few draws carry most of the weight, fit again with
-all the data.
+It smooths the largest weights with Pareto smoothed importance sampling, and the summary uses the smoothed weights.
+If you work with the raw draws, pair them with `Weights()` in the same order. `ParetoK` says whether to trust the
+weights. Above about 0.7, just a few draws carry most of the weight, and the summary says to fit again with all the
+data. Check the effective sample size for each estimate too.
 
 `posterior.Save` and `Posterior.Load` keep draws in a file, so the program that updates need not be the one that
 fitted. [samples/Updating](samples/Updating/Program.cs) follows a child through three tests, and compares the result
