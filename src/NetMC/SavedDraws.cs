@@ -145,6 +145,9 @@ internal sealed class SavedDraws
                     && !string.IsNullOrWhiteSpace(variable.Name),
                 "a variable has no name, no elements or the wrong number of chains");
 
+            // Variable names appear verbatim in diagnostic tables and error messages.
+            Require(!variable.Name.Any(char.IsControl), "a variable name contains control characters");
+
             if (draws == 0)
             {
                 draws = (variable.Chains[0]?.Length ?? 0) / variable.Length;

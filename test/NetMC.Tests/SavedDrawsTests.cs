@@ -200,6 +200,7 @@ public class SavedDrawsTests
     [InlineData("\"name\":\"total\"", "\"name\":\"x\"")]
     [InlineData("\"name\":\"total\"", "\"name\":\"\"")]
     [InlineData("\"name\":\"total\"", "\"name\":\"  \"")]
+    [InlineData("\"name\":\"total\"", "\"name\":\"total\\u001b[2J\"")]
     [InlineData("\"diverged\":[", "\"diverged\":[true,")]
     [InlineData("\"logWeights\":null", "\"logWeights\":[[1,2]]")]
     [InlineData("\"logWeights\":null", "\"logWeights\":[[0,0,0,0,0],[0,0,0,0,\"NaN\"]]")]

@@ -438,6 +438,11 @@ public sealed class Model
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
+        if (name.Any(char.IsControl))
+        {
+            throw new ArgumentException("A variable name cannot contain control characters.", nameof(name));
+        }
+
         if (!_names.Add(name))
         {
             throw new ArgumentException($"The model already has a variable named '{name}'.", nameof(name));

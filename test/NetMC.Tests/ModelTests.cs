@@ -17,6 +17,13 @@ public class ModelTests
     }
 
     [Fact]
+    public void Variable_names_cannot_insert_rows_or_terminal_commands_into_the_summary()
+    {
+        Assert.Throws<ArgumentException>("name", () => _model.Normal("x\nextra", 0, 1));
+        Assert.Throws<ArgumentException>("name", () => _model.Deterministic("x\u001b[2J", 1));
+    }
+
+    [Fact]
     public void A_parameter_takes_its_length_from_its_prior_or_its_dimension()
     {
         Assert.Equal(1, _model.Normal("scalar", 0, 1).Length);
