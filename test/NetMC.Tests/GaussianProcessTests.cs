@@ -44,6 +44,40 @@ public class GaussianProcessTests
     }
 
     [Fact]
+    public void Sharing_curve_values_at_repeated_ages_preserves_the_likelihood_and_gradient()
+    {
+        // The growth example has one score per child, including different scores at the same age.
+        int[] monthOfChild = [2, 0, 2, 1, 0];
+        int[] scores = [0, 7, 10, 4, 2];
+        double[] months = [24, 25, 26];
+        double[] ages = [26, 24, 26, 25, 24];
+        var direct = Compile(indexed: false);
+        var indexed = Compile(indexed: true);
+        double[] position = [0.2, -0.4, 0.1, 0.5, -0.75, 1.2, Math.Log(5)];
+        var expected = new double[direct.Dimension];
+        var actual = new double[indexed.Dimension];
+
+        var logDensity = direct.Evaluate(position, expected);
+        Assert.True(double.IsFinite(logDensity));
+        Assert.All(expected, static value => Assert.True(double.IsFinite(value)));
+        Assert.Equal(logDensity, indexed.Evaluate(position, actual), 1e-12);
+        Assert.All(actual, (value, i) => Assert.Equal(expected[i], value, 1e-12));
+
+        ILogDensity Compile(bool indexed)
+        {
+            var model = new Model();
+            var intercept = model.Normal("intercept", 0, 1);
+            var amplitude = model.HalfNormal("amplitude", 1);
+            var curve = model.GaussianProcess("curve", new Hsgp(25, 5, 4), 2, amplitude);
+            var probabilities = Sigmoid(intercept + curve.At(indexed ? months : ages));
+            var concentration = model.LogNormal("concentration", 1, 1);
+            var mean = indexed ? probabilities[monthOfChild] : probabilities;
+            model.BetaBinomial("score", 10, mean, concentration, observed: scores);
+            return model.Compile();
+        }
+    }
+
+    [Fact]
     public void Rule_of_thumb_covers_the_domain_with_room_at_the_ends()
     {
         var shortLengths = Hsgp.ForDomain(20, 100, shortest: 5, longest: 10);
