@@ -163,6 +163,24 @@ public class SamplingTests
     }
 
     [Fact]
+    public void The_longest_warm_up_still_leaves_fifty_final_draws()
+    {
+        var schedule = new WarmupSchedule(int.MaxValue);
+
+        Assert.True(schedule.EndsWindow(int.MaxValue - 51));
+        Assert.False(schedule.IsInWindow(int.MaxValue - 50));
+    }
+
+    [Fact]
+    public void A_full_trajectory_must_fit_the_step_counter()
+    {
+        var model = new Model();
+        model.Normal("x", 0, 1);
+
+        Assert.Throws<ArgumentOutOfRangeException>("maxTreeDepth", () => model.Sample(maxTreeDepth: 32));
+    }
+
+    [Fact]
     public void Cancelling_stops_sampling()
     {
         var model = new Model();

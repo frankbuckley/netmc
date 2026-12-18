@@ -8,6 +8,8 @@ internal sealed record SamplerSettings
         ArgumentOutOfRangeException.ThrowIfNegative(tune);
         ArgumentOutOfRangeException.ThrowIfLessThan(chains, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxTreeDepth, 1);
+        // A full trajectory takes 2^maxTreeDepth - 1 leapfrog steps, recorded as an int.
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxTreeDepth, 31);
 
         if (targetAccept is not (> 0 and < 1))
         {
@@ -59,6 +61,7 @@ internal static class Sampler
     public static ChainResult[] Run(
         Func<ILogDensity> createTarget, SamplerSettings settings, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var tasks = new Task<ChainResult>[settings.Chains];
 
         for (var i = 0; i < tasks.Length; i++)
@@ -74,7 +77,7 @@ internal static class Sampler
     private static ChainResult RunChain(
         ILogDensity target, RandomSource random, SamplerSettings settings, CancellationToken cancellationToken)
     {
-        var nuts = new Nuts(target, random, settings.MaxTreeDepth);
+        var nuts = new Nuts(target, random, settings.MaxTreeDepth, cancellationToken);
         var point = FindStart(nuts, target.Dimension, random);
         point = WarmUp(nuts, point, target.Dimension, settings, cancellationToken);
 

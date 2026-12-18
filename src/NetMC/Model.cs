@@ -7,7 +7,8 @@ namespace NetMC;
 /// <param name="Length">The number of elements along it.</param>
 public sealed record Dimension(string Name, int Length);
 
-/// <summary>A Bayesian model: parameters with priors, and the data observed.</summary>
+/// <summary>A Bayesian model with priors for its parameters and distributions for the observed data.</summary>
+/// <remarks>Use unique, nonblank variable names without control characters.</remarks>
 /// <example>
 /// <code>
 /// var model = new Model();
@@ -102,8 +103,8 @@ public sealed class Model
     /// </remarks>
     /// <param name="name">A name for the curve.</param>
     /// <param name="approximation">The inputs the curve covers, and how finely it can vary.</param>
-    /// <param name="lengthScale">How far apart two inputs must be for the curve to change much between them.</param>
-    /// <param name="amplitude">The prior standard deviation of the curve's height.</param>
+    /// <param name="lengthScale">The positive distance over which the curve changes appreciably.</param>
+    /// <param name="amplitude">The non-negative prior standard deviation of the curve's height.</param>
     public GaussianProcess GaussianProcess(string name, Hsgp approximation, Expr lengthScale, Expr amplitude)
     {
         CheckCurve(name, lengthScale, amplitude);
@@ -165,7 +166,7 @@ public sealed class Model
         }
 
         var value = new FittedExpr(_fittedLength, variable.Length);
-        _fittedLength += variable.Length;
+        _fittedLength = checked(_fittedLength + variable.Length);
         _fittedInputs.Add(new FittedInput(variable, value));
         _inputs.Add(value);
         return value;
@@ -228,7 +229,7 @@ public sealed class Model
     /// The average acceptance probability to aim for. If there are divergences, raise it towards 1: the sampler
     /// then takes smaller, slower steps.
     /// </param>
-    /// <param name="maxTreeDepth">The most times a trajectory can double in length.</param>
+    /// <param name="maxTreeDepth">The most times a trajectory can double in length, from 1 to 31.</param>
     /// <param name="seed">A seed that makes the result repeatable, or null to choose one at random.</param>
     /// <param name="cancellationToken">Stops sampling early.</param>
     public Posterior Sample(
@@ -253,7 +254,7 @@ public sealed class Model
         // Each chain needs a log density of its own. The model was checked above, so they need not check it again.
         var results = Sampler.Run(
             () => new CompiledLogDensity(_logDensity, _parameterCount), settings, cancellationToken);
-        return Posterior.FromChains(_tracked, results, settings.Seed);
+        return Posterior.FromChains(_tracked, results, settings.Seed, cancellationToken);
     }
 
     /// <summary>
@@ -261,13 +262,13 @@ public sealed class Model
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Each draw of the fit is given a weight: the probability it gives the new data. A new parameter is drawn from its
-    /// prior. The answer approaches the one from fitting everything together as the number of draws grows.
+    /// For each fitted draw, draw any new parameters from their conditional priors and multiply the existing weight
+    /// by the likelihood of the new data.
     /// </para>
     /// <para>
-    /// An update takes milliseconds, but it suits only data that says little compared with the fit, such as the scores
-    /// of one more person. Check the effective sample size in the result as you would after sampling. If it is low,
-    /// raise <paramref name="drawsEach"/>, or fit again with the new data.
+    /// Check the effective sample size for each estimate. Raising <paramref name="drawsEach"/> explores the new
+    /// parameters more thoroughly. If the fitted draws poorly cover the values favoured by the new data, fit again
+    /// with all the data.
     /// </para>
     /// </remarks>
     /// <param name="drawsEach">
@@ -317,6 +318,15 @@ public sealed class Model
         ArgumentNullException.ThrowIfNull(amplitude);
         ArgumentOutOfRangeException.ThrowIfNotEqual(lengthScale.Length, 1);
         ArgumentOutOfRangeException.ThrowIfNotEqual(amplitude.Length, 1);
+        if (lengthScale is Constant length && length.Values[0] is not (> 0 and <= double.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(nameof(lengthScale), "The length scale must be positive and finite.");
+        }
+
+        if (amplitude is Constant height && height.Values[0] is not (>= 0 and <= double.MaxValue))
+        {
+            throw new ArgumentOutOfRangeException(nameof(amplitude), "The amplitude must be non-negative and finite.");
+        }
     }
 
     /// <summary>
@@ -327,6 +337,7 @@ public sealed class Model
         ArgumentNullException.ThrowIfNull(prior);
         var length = dimension?.Length ?? prior.Length;
         ArgumentOutOfRangeException.ThrowIfLessThan(length, 1, nameof(dimension));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, Array.MaxLength - _parameterCount, nameof(dimension));
 
         if (prior.Length != 1 && prior.Length != length)
         {
@@ -427,6 +438,11 @@ public sealed class Model
     private void AddName(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        if (name.Any(char.IsControl))
+        {
+            throw new ArgumentException("A variable name cannot contain control characters.", nameof(name));
+        }
 
         if (!_names.Add(name))
         {

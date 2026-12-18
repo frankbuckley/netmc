@@ -3,10 +3,10 @@ using System.Security.Cryptography;
 
 namespace NetMC;
 
-/// <summary>Random numbers that are the same for a seed on every platform and .NET version.</summary>
+/// <summary>A repeatable stream of random bits for a given seed and stream number.</summary>
 /// <remarks>
 /// xoshiro256++ by Blackman and Vigna, https://prng.di.unimi.it. <see cref="Random"/> does not promise the same
-/// sequence between versions, which would make a saved seed useless.
+/// sequence between versions. Floating-point functions such as Math.Log can still vary slightly across platforms.
 /// </remarks>
 internal sealed class RandomSource
 {

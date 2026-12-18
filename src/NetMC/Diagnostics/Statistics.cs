@@ -5,17 +5,29 @@ namespace NetMC;
 internal static class Statistics
 {
     /// <summary>The sample variance, with n - 1 as the divisor.</summary>
-    public static double Variance(double[] values)
+    public static double Variance(double[] values) => MeanAndVariance(values).Variance;
+
+    /// <summary>The sample mean and variance, measured relative to a draw to preserve small differences.</summary>
+    public static (double Mean, double Variance) MeanAndVariance(ReadOnlySpan<double> values)
     {
-        var mean = TensorPrimitives.Average<double>(values);
-        var sum = 0.0;
+        var origin = values[values.Length / 2];
+        var offset = 0.0;
 
         foreach (var value in values)
         {
-            sum += (value - mean) * (value - mean);
+            offset += value - origin;
         }
 
-        return sum / (values.Length - 1);
+        offset /= values.Length;
+        var squares = 0.0;
+
+        foreach (var value in values)
+        {
+            var difference = (value - origin) - offset;
+            squares += difference * difference;
+        }
+
+        return (origin + offset, squares / (values.Length - 1));
     }
 
     /// <summary>A quantile by linear interpolation, the default in NumPy and R.</summary>
@@ -24,45 +36,51 @@ internal static class Statistics
         var position = probability * (sorted.Length - 1);
         var below = (int)position;
         var above = Math.Min(below + 1, sorted.Length - 1);
-        return sorted[below] + ((position - below) * (sorted[above] - sorted[below]));
+        return double.Lerp(sorted[below], sorted[above], position - below);
     }
 
     /// <summary>The mean and variance of values whose weights add up to 1.</summary>
     /// <remarks>
-    /// The variance is the estimate without bias for weights that say how much each value counts, as the GNU Scientific
-    /// Library's <c>gsl_stats_wvariance</c> calculates it. Equal weights give <see cref="Variance"/>.
+    /// Uses the reliability-weight correction of the GNU Scientific Library's <c>gsl_stats_wvariance</c>.
+    /// Equal weights give <see cref="Variance"/>.
     /// </remarks>
     public static (double Mean, double Variance) WeightedMeanAndVariance(
         ReadOnlySpan<double> values, ReadOnlySpan<double> weights)
     {
-        var mean = 0.0;
+        var origin = values[TensorPrimitives.IndexOfMax<double>(weights)];
+        var offset = 0.0;
+        var total = 0.0;
+        var pairs = 0.0;
 
-        // A value without weight is skipped, not multiplied by zero: it may not be a number.
+        // Without weight a value may be undefined. Skip it even if it is the first in the array.
+        // The correction (Σw)² - Σw² loses precision when one weight dominates. Sum 2 Σᵢ<ⱼ wᵢ wⱼ instead.
         for (var i = 0; i < values.Length; i++)
         {
             if (weights[i] > 0)
             {
-                mean += weights[i] * values[i];
+                offset += weights[i] * (values[i] - origin);
+                pairs += weights[i] * total;
+                total += weights[i];
             }
         }
 
+        offset /= total;
         var squares = 0.0;
-        var squaredWeights = 0.0;
 
         for (var i = 0; i < values.Length; i++)
         {
             if (weights[i] > 0)
             {
-                squares += weights[i] * (values[i] - mean) * (values[i] - mean);
-                squaredWeights += weights[i] * weights[i];
+                var difference = (values[i] - origin) - offset;
+                squares += weights[i] * difference * difference;
             }
         }
 
-        return (mean, squares / (1 - squaredWeights));
+        return (origin + offset, total * squares / (2 * pairs));
     }
 
     /// <summary>
-    /// A quantile of weighted values: the lowest value at which the weights so far reach the given share of their total.
+    /// The lowest value at which the accumulated weights reach the given share of their total.
     /// </summary>
     /// <remarks>NumPy calls this method "inverted_cdf". It is the one NumPy offers for weighted values.</remarks>
     /// <param name="sorted">The values, lowest first.</param>
@@ -90,7 +108,8 @@ internal static class Statistics
             soFar += weights[i];
             last = sorted[i];
 
-            if (soFar / total >= probability)
+            // At 100% a tiny last weight can disappear from the running total.
+            if (probability < 1 && soFar / total >= probability)
             {
                 break;
             }

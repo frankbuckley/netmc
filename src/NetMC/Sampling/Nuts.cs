@@ -13,14 +13,15 @@ internal sealed record PhasePoint(double[] Position, double[] Momentum, double L
 /// </para>
 /// <para>
 /// NUTS chooses how long to simulate. It doubles the trajectory, forwards or backwards in time at random, until the
-/// two ends start to come back towards each other. It then picks one point of the trajectory, weighted by density.
+/// two ends start to come back towards each other. Proposals are weighted by the joint density of position and momentum.
 /// </para>
 /// <para>
 /// Hoffman and Gelman (2014), https://jmlr.org/papers/v15/hoffman14a.html, introduced NUTS. The multinomial weights
 /// and the turning criterion follow Betancourt (2017), https://arxiv.org/abs/1701.02434.
 /// </para>
 /// </remarks>
-internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeDepth)
+internal sealed class Nuts(
+    ILogDensity target, RandomSource random, int maxTreeDepth, CancellationToken cancellationToken = default)
 {
     /// <summary>An energy error this large means the simulation has broken down: a divergence.</summary>
     private const double MaxEnergyError = 1000;
@@ -42,6 +43,7 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
     /// <summary>Evaluates the target at a position, with no momentum.</summary>
     public PhasePoint PointAt(double[] position)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var gradient = new double[position.Length];
         var logDensity = target.Evaluate(position, gradient);
         return new PhasePoint(position, new double[position.Length], logDensity, gradient);
@@ -104,7 +106,7 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
         {
             var start = WithRandomMomentum(current);
             var change = Energy(start) - Energy(Leapfrog(start, step));
-            var next = change > Math.Log(0.8) ? 1 : -1;
+            var next = double.IsFinite(change) && change > Math.Log(0.8) ? 1 : -1;
 
             if (direction != 0 && next != direction)
             {
@@ -129,7 +131,8 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
             var point = Leapfrog(end, forwards ? StepSize : -StepSize);
             var logWeight = _initialEnergy - Energy(point);
 
-            if (double.IsNaN(logWeight))
+            // An infinite density is a numerical failure too. Accepting it would trap the chain there.
+            if (!double.IsFinite(logWeight))
             {
                 logWeight = double.NegativeInfinity;
             }
@@ -163,12 +166,13 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
         Trajectory existing, Trajectory added, bool forwards, double chooseAdded, out bool turned)
     {
         var (earlier, later) = forwards ? (existing, added) : (added, existing);
-        var momentumSum = Sum(earlier.MomentumSum, later.MomentumSum);
+        var momentumSum = new double[earlier.MomentumSum.Length];
+        TensorPrimitives.Add(earlier.MomentumSum, later.MomentumSum, momentumSum);
 
         // Checking across the join as well catches a turn that the two ends alone would miss.
         turned = TurnsBack(earlier.First.Momentum, later.Last.Momentum, momentumSum)
-            || TurnsBack(earlier.First.Momentum, later.First.Momentum, Sum(earlier.MomentumSum, later.First.Momentum))
-            || TurnsBack(earlier.Last.Momentum, later.Last.Momentum, Sum(earlier.Last.Momentum, later.MomentumSum));
+            || TurnsBack(earlier.First.Momentum, later.First.Momentum, earlier.MomentumSum, later.First.Momentum)
+            || TurnsBack(earlier.Last.Momentum, later.Last.Momentum, later.MomentumSum, earlier.Last.Momentum);
 
         return new Trajectory(
             earlier.First,
@@ -181,14 +185,15 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
     /// <summary>
     /// Whether either end has stopped moving in the trajectory's overall direction, which the sum of its momenta gives.
     /// </summary>
-    private bool TurnsBack(double[] first, double[] last, double[] momentumSum)
+    private bool TurnsBack(double[] first, double[] last, double[] momentumSum, double[]? extra = null)
     {
         var atFirst = 0.0;
         var atLast = 0.0;
 
         for (var i = 0; i < momentumSum.Length; i++)
         {
-            var direction = InverseMass[i] * momentumSum[i];
+            // A check across the join includes one extra endpoint. Only the complete trajectory needs a stored sum.
+            var direction = InverseMass[i] * (momentumSum[i] + (extra?[i] ?? 0));
             atFirst += direction * first[i];
             atLast += direction * last[i];
         }
@@ -202,6 +207,7 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
     /// </summary>
     internal PhasePoint Leapfrog(PhasePoint point, double step)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var dimension = point.Position.Length;
         var position = new double[dimension];
         var momentum = new double[dimension];
@@ -246,13 +252,6 @@ internal sealed class Nuts(ILogDensity target, RandomSource random, int maxTreeD
         }
 
         return point with { Momentum = momentum };
-    }
-
-    private static double[] Sum(double[] x, double[] y)
-    {
-        var sum = new double[x.Length];
-        TensorPrimitives.Add(x, y, sum);
-        return sum;
     }
 
     /// <summary>log(e^x + e^y), without overflow.</summary>

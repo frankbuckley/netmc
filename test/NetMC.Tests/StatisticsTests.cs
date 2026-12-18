@@ -1,10 +1,29 @@
 namespace NetMC.Tests;
 
-/// <summary>Checks estimates from weighted values against NumPy and the formula they implement.</summary>
+/// <summary>Checks summary statistics against NumPy and exact answers.</summary>
 public class StatisticsTests
 {
     private static readonly double[] s_values = [2.5, -1.0, 0.3, 4.2, 1.1, 0.3, -2.7, 3.3, 0.9, 1.8, 5.0, -0.4];
     private static readonly double[] s_weights = [0.7, 0.2, 1.5, 0.05, 2.2, 0.9, 0.01, 0.4, 3.1, 1.0, 0.0, 0.6];
+
+    [Fact]
+    public void The_median_of_opposite_extremes_is_zero() =>
+        Assert.Equal(0, Statistics.Quantile([double.MinValue, double.MaxValue], 0.5));
+
+    [Fact]
+    public void The_last_positive_weight_sets_the_upper_endpoint_even_if_it_is_tiny() =>
+        Assert.Equal(2, Statistics.WeightedQuantile([1, 2, 3], [1, 1e-20, 0], 1));
+
+    [Fact]
+    public void Rounding_the_mean_does_not_change_the_variance()
+    {
+        // Here 2^53 + 1 lies halfway between adjacent doubles. The two deviations are exactly -1 and 1.
+        const double lower = 1L << 53;
+        double[] values = [lower, lower + 2];
+
+        Assert.Equal(2, Statistics.Variance(values));
+        Assert.Equal(2, Statistics.WeightedMeanAndVariance(values, [0.5, 0.5]).Variance);
+    }
 
     /// <summary>NumPy's <c>quantile(values, probability, weights=weights, method="inverted_cdf")</c>.</summary>
     [Theory]
@@ -80,6 +99,17 @@ public class StatisticsTests
 
         Assert.Equal(7, mean);
         Assert.Equal(double.NaN, variance);
+    }
+
+    /// <summary>For two positive weights, cancelling their product gives (x - y)² / 2 for any ratio.</summary>
+    [Theory]
+    [InlineData(1, 1e-20)]
+    [InlineData(1e-20, 1)]
+    public void Two_values_have_the_same_sample_variance_even_if_one_dominates(double first, double second)
+    {
+        var (_, variance) = Statistics.WeightedMeanAndVariance([4, 7], [first, second]);
+
+        Assert.Equal(4.5, variance, 1e-15);
     }
 
     private static double[] Normalised(double[] weights) => [.. weights.Select(weight => weight / weights.Sum())];

@@ -143,6 +143,45 @@ public class UpdateTests
     }
 
     [Fact]
+    public void Each_repeat_gets_the_weight_of_its_fitted_draw_times_its_own_likelihood()
+    {
+        var first = new Model(Fit(static random => random.NextNormal(), chains: 2, draws: 5));
+        first.Normal("y", first.Deterministic("m", first.Fitted("m")), 1, observed: 1);
+        var weighted = first.Update(seed: 1);
+        var previous = weighted.Weights();
+
+        var next = new Model(weighted);
+        var level = next.Normal("level", next.Fitted("m"), 1);
+        next.Normal("y", level, 1, observed: 0);
+        var updated = next.Update(drawsEach: 3, seed: 1);
+        var expected = updated["level"].Draws().Select((x, i) => previous[i / 3] * Math.Exp(-0.5 * x * x)).ToArray();
+        var total = expected.Sum();
+
+        Assert.All(updated.Weights(), (weight, i) => Assert.Equal(expected[i] / total, weight, 1e-15));
+    }
+
+    [Fact]
+    public void A_constant_likelihood_cannot_erase_the_information_from_another_update()
+    {
+        // The constant log likelihood is about -5e29. Adding a log weight of order one to it loses that weight.
+        var fit = Fit(static random => random.NextNormal(), draws: 50);
+        var expected = Observe(fit, informative: true);
+        var constantFirst = Observe(Observe(fit, informative: false), informative: true);
+        var constantLast = Observe(expected, informative: false);
+
+        Assert.Equal(expected.Weights(), constantFirst.Weights());
+        Assert.Equal(expected.Weights(), constantLast.Weights());
+
+        static Posterior Observe(Posterior from, bool informative)
+        {
+            var model = new Model(from);
+            var m = model.Deterministic("m", model.Fitted("m"));
+            model.Normal("y", informative ? m : 0, 1, observed: informative ? 0.5 : 1e15);
+            return model.Update(seed: 1);
+        }
+    }
+
+    [Fact]
     public void Without_data_a_new_parameter_follows_its_prior()
     {
         var model = new Model(Fit(static random => random.NextNormal()));
@@ -355,12 +394,16 @@ public class UpdateTests
         var fitted = later.FittedGaussianProcess("curve", lengthScale: 2, later.Fitted("amplitude"));
         later.Deterministic("at 4", fitted.At(4));
         later.Deterministic("at 6", fitted.At(6));
+        later.Deterministic("repeated", fitted.At(6, 4, 6));
         var updated = later.Update(seed: 1);
 
         Assert.All(
             fit["at 4"].Draws().Zip(updated["at 4"].Draws()),
             static pair => Assert.Equal(pair.First, pair.Second, 1e-12));
         Assert.NotEqual(updated["at 4"].Draws(), updated["at 6"].Draws());
+        Assert.Equal(updated["at 6"].Draws(), updated["repeated"].Draws(0));
+        Assert.Equal(updated["at 4"].Draws(), updated["repeated"].Draws(1));
+        Assert.Equal(updated["at 6"].Draws(), updated["repeated"].Draws(2));
 
         Assert.Throws<KeyNotFoundException>(() => later.FittedGaussianProcess("another", 2, later.Fitted("amplitude")));
         Assert.Throws<InvalidOperationException>(() => new Model().FittedGaussianProcess("curve", 2, 1));
@@ -560,6 +603,8 @@ public class UpdateTests
 
         Assert.ThrowsAny<OperationCanceledException>(
             () => model.Update(cancellationToken: new CancellationToken(canceled: true)));
+        Assert.ThrowsAny<OperationCanceledException>(
+            () => model.Update(drawsEach: int.MaxValue, cancellationToken: new CancellationToken(canceled: true)));
     }
 
     /// <summary>A fit of one scalar, "m", whose draws are exact and independent.</summary>

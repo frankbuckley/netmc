@@ -40,8 +40,14 @@ public sealed class Hsgp
         }
 
         ArgumentOutOfRangeException.ThrowIfLessThan(waves, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(waves, Array.MaxLength);
+        if (!double.IsFinite(waves * (Math.PI / 2) / halfWidth))
+        {
+            throw new ArgumentOutOfRangeException(nameof(halfWidth), halfWidth, "The wave frequencies must be finite.");
+        }
+
         (Centre, HalfWidth) = (centre, halfWidth);
-        _frequencies = [.. Enumerable.Range(1, waves).Select(j => j * Math.PI / (2 * halfWidth))];
+        _frequencies = [.. Enumerable.Range(1, waves).Select(j => j * (Math.PI / 2) / halfWidth)];
     }
 
     /// <summary>The middle of the interval.</summary>
@@ -64,9 +70,10 @@ public sealed class Hsgp
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(shortest);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(shortest, longest);
 
-        var halfRange = (to - from) / 2;
+        // Halve before adding or subtracting so that a finite midpoint and range stay finite.
+        var halfRange = (to / 2) - (from / 2);
         var halfWidth = Math.Max(1.2 * halfRange, 3.2 * longest);
-        var waves = Math.Ceiling(1.75 * halfWidth / shortest);
+        var waves = Math.Ceiling(1.75 * (halfWidth / shortest));
 
         if (double.IsFinite(halfWidth) && waves > Array.MaxLength)
         {
@@ -74,7 +81,7 @@ public sealed class Hsgp
                 nameof(shortest), shortest, $"Too short for this domain: it would need {waves:G3} waves.");
         }
 
-        return new Hsgp((from + to) / 2, halfWidth, (int)waves);
+        return new Hsgp((from / 2) + (to / 2), halfWidth, (int)waves);
     }
 
     /// <summary>The height of each wave at each input: a row for each input and a column for each wave.</summary>
@@ -85,13 +92,13 @@ public sealed class Hsgp
         var scale = 1 / Math.Sqrt(HalfWidth);
 
         // Rounding can put an input at one of the ends just outside.
-        var furthest = HalfWidth * (1 + 1e-9);
+        const double Furthest = 1 + 1e-9;
 
         for (var i = 0; i < inputs.Length; i++)
         {
-            var fromCentre = inputs[i] - Centre;
+            var fraction = (inputs[i] - Centre) / HalfWidth;
 
-            if (!(Math.Abs(fromCentre) <= furthest))
+            if (!(Math.Abs(fraction) <= Furthest))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(inputs),
@@ -99,11 +106,18 @@ public sealed class Hsgp
                     $"The approximation covers only {Centre - HalfWidth:G6} to {Centre + HalfWidth:G6}.");
             }
 
+            if (Math.Abs(fraction) >= 1)
+            {
+                // Every sine wave is exactly zero at both ends.
+                continue;
+            }
+
+            var angle = (fraction + 1) * (Math.PI / 2);
             var row = heights.MutableRow(i);
 
             for (var j = 0; j < row.Length; j++)
             {
-                row[j] = scale * Math.Sin(_frequencies[j] * (fromCentre + HalfWidth));
+                row[j] = scale * Math.Sin((j + 1) * angle);
             }
         }
 
@@ -126,5 +140,85 @@ public sealed class GaussianProcess
     /// <summary>
     /// The height of the curve at each input. Call it again for other inputs of the same curve, such as ages to predict.
     /// </summary>
-    public Expr At(params ReadOnlySpan<double> inputs) => Dot(_approximation.WavesAt(inputs), _weights);
+    /// <remarks>Repeated inputs can share work in one call. The result keeps their order and repetitions.</remarks>
+    public Expr At(params ReadOnlySpan<double> inputs) => At(inputs, transform: null);
+
+    /// <summary>Combines each input and its height, then returns the results in observation order.</summary>
+    /// <param name="inputs">The inputs in observation order.</param>
+    /// <param name="transform">
+    /// Called once when building the model, with the distinct inputs in order of first appearance and their heights.
+    /// Return one value per distinct input, as in <c>(age, h) => Sigmoid(intercept + slope * age + h)</c>.
+    /// Pass null for the heights themselves. Apply observation-specific effects to the returned expression.
+    /// </param>
+    public Expr At(ReadOnlySpan<double> inputs, Func<Expr, Expr, Expr>? transform)
+    {
+        // Prediction grids are often strictly increasing, so we can skip building the index.
+        if (StrictlyIncreasing(inputs))
+        {
+            return ValuesAt(inputs);
+        }
+
+        var rowOf = new Dictionary<double, int>();
+        foreach (var input in inputs)
+        {
+            rowOf.TryAdd(input, rowOf.Count);
+
+            // Indexing costs a pass over every input in each direction. For heights alone, keep
+            // the direct product if fewer than a quarter of its rows would be saved.
+            if (transform is null && rowOf.Count > 0.75 * inputs.Length)
+            {
+                return ValuesAt(inputs);
+            }
+        }
+
+        if (rowOf.Count == inputs.Length)
+        {
+            return ValuesAt(inputs);
+        }
+
+        var distinct = new double[rowOf.Count];
+        foreach (var (input, row) in rowOf)
+        {
+            distinct[row] = input;
+        }
+
+        var rows = new int[inputs.Length];
+        for (var i = 0; i < inputs.Length; i++)
+        {
+            rows[i] = rowOf[inputs[i]];
+        }
+
+        // Indexing restores the input order and adds each observation's gradient to its row.
+        return ValuesAt(distinct)[rows];
+
+        Expr ValuesAt(ReadOnlySpan<double> at)
+        {
+            var heights = Dot(_approximation.WavesAt(at), _weights);
+            if (transform is null)
+            {
+                return heights;
+            }
+
+            var result = transform(new Constant(at), heights);
+            if (result is null || result.Length != at.Length)
+            {
+                throw new ArgumentException("Return one value per distinct input.", nameof(transform));
+            }
+
+            return result;
+        }
+    }
+
+    private static bool StrictlyIncreasing(ReadOnlySpan<double> inputs)
+    {
+        for (var i = 1; i < inputs.Length; i++)
+        {
+            if (!(inputs[i] > inputs[i - 1]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

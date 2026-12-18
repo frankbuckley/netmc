@@ -37,5 +37,11 @@ public sealed class Matrix
     /// <summary>The numbers in one row.</summary>
     public ReadOnlySpan<double> Row(int row) => MutableRow(row);
 
-    internal Span<double> MutableRow(int row) => _values.AsSpan(row * Columns, Columns);
+    internal Span<double> MutableRow(int row)
+    {
+        // Check before multiplying. An invalid row can otherwise wrap to a valid offset.
+        ArgumentOutOfRangeException.ThrowIfNegative(row);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(row, Rows);
+        return _values.AsSpan(row * Columns, Columns);
+    }
 }

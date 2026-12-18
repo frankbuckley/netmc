@@ -1,9 +1,8 @@
 // A child joins a study after its model has been fitted. What can be said about them after each test, without fitting
 // the model again?
 //
-// The scores are simulated. The model says that every child's chance of a correct answer grows with age at the same
-// rate, from a level of their own. Fitting it takes about a second. Updating it for one more child takes a few
-// milliseconds, because an update reuses the draws of the fit: see section 6 of docs/design.md.
+// The scores are simulated. The model gives each child a starting level and assumes that the log odds of a correct
+// answer grow at the same rate for all children. An update reuses the draws of the fit. See section 6 of docs/design.md.
 
 using System.Diagnostics;
 using NetMC;
@@ -39,13 +38,19 @@ var watch = Stopwatch.StartNew();
 var fit = Study(Children).Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.9, seed: 1);
 Console.WriteLine($"Fitted {Children} children in {watch.Elapsed.TotalSeconds:F1} s, with {fit.Divergences} divergences.");
 
-// Another program could do the rest, at another time. It needs what the fit learned about children in general, and
-// nothing about the children it learned it from.
+// Another program could load the population parameters later. It needs none of the individual standings.
 var path = Path.Combine(Path.GetTempPath(), $"netmc-updating-{Guid.NewGuid():N}.json");
-fit.Keep(Start, Growth, Spread).Save(path);
-var population = Posterior.Load(path);
-Console.WriteLine($"Saved the draws that describe the population: {new FileInfo(path).Length / 1024} KB.");
-File.Delete(path);
+Posterior population;
+try
+{
+    fit.Keep(Start, Growth, Spread).Save(path);
+    population = Posterior.Load(path);
+    Console.WriteLine($"Saved {new FileInfo(path).Length / 1024} KB of population draws.");
+}
+finally
+{
+    File.Delete(path);
+}
 
 // The new child is well above average, and is tested at 30, 42 and 54 months.
 const double TrueStanding = 1.2;
@@ -63,7 +68,7 @@ for (var tests = 0; tests <= testedAt.Length; tests++)
     Report($"{tests,5}", estimate, watch.Elapsed);
 }
 
-// Fitting again with the new child's three scores gives the same answer, and takes far longer.
+// Compare the update with a fresh fit using all three scores. Expect some Monte Carlo variation.
 for (var test = 0; test < testedAt.Length; test++)
 {
     child.Add(Children);

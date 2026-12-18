@@ -15,9 +15,8 @@ internal sealed record NewParameter(string Name, ParameterExpr Value, Distributi
 /// prior gives the second. Weighting every draw by the probability it gives the new data supplies the third.
 /// </para>
 /// <para>
-/// The result is exact as the number of draws grows. With a fixed number, it is reliable while the new data says
-/// little compared with what the draws already cover. Data that rules out most draws leaves a few with nearly all
-/// the weight, and the effective sample size shows it. Chopin (2002), https://doi.org/10.1093/biomet/89.3.539,
+/// The fit must cover the values that the new data favours. When a few draws carry nearly all the weight, check
+/// the effective sample size for each estimate. Chopin (2002), https://doi.org/10.1093/biomet/89.3.539,
 /// describes how to move the draws when that happens. NetMC does not do that yet, so fit again instead.
 /// </para>
 /// </remarks>
@@ -34,16 +33,14 @@ internal static class Reweighting
         ulong seed,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // Without new parameters, repeating a draw of the fit would only make copies of it.
         var repeats = parameters.Count == 0 ? 1 : drawsEach;
         var draws = checked(fitted.Draws * repeats);
         var updates = checked(fitted.Updates + 1);
 
-        var values = tracked
-            .Select(variable => Enumerable.Range(0, fitted.Chains)
-                .Select(_ => new double[checked(draws * variable.Value.Length)])
-                .ToArray())
-            .ToArray();
+        var variables = VariableDraws.Allocate(tracked, fitted.Chains, draws);
 
         var tasks = new Task<double[]>[fitted.Chains];
 
@@ -57,6 +54,11 @@ internal static class Reweighting
 
         var logWeights = Task.WhenAll(tasks).GetAwaiter().GetResult();
 
+        if (hasData && fitted.LogWeights is { } previous)
+        {
+            CombineWeights(previous, logWeights, repeats);
+        }
+
         if (logWeights.All(static chain => chain.All(double.IsNegativeInfinity)))
         {
             throw new InvalidOperationException(
@@ -64,8 +66,7 @@ internal static class Reweighting
         }
 
         return new Posterior(
-            [.. tracked.Select((variable, i) =>
-                new VariableDraws(variable.Name, variable.Value.Length, values[i], variable.Interval))],
+            variables,
             fitted.AllStatistics,
             hasData || fitted.IsWeighted ? logWeights : null,
             seed,
@@ -73,7 +74,7 @@ internal static class Reweighting
 
         // A fit numbers the random sequences of its chains from zero. Each update numbers its own from a point that
         // no chain of an earlier step can reach. The same seed can then be given to the fit and to every update: a
-        // new parameter drawn from numbers that helped to make the fit's draws would not be independent of them.
+        // new parameter can depend on fitted values, but needs independent random numbers.
         static ulong FirstStream(int updates) => (ulong)updates << 32;
 
         double[] RunChain(int chain, RandomSource random)
@@ -104,6 +105,8 @@ internal static class Reweighting
 
                 for (var repeat = 0; repeat < repeats; repeat++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     // In the order the model added them, so that a prior can depend on an earlier new parameter.
                     for (var i = 0; i < parameters.Count; i++)
                     {
@@ -131,17 +134,39 @@ internal static class Reweighting
                     }
 
                     var index = (draw * repeats) + repeat;
-                    result[index] = counts ? weightBefore + logProbability : double.NegativeInfinity;
+                    result[index] = counts && hasData ? logProbability : weightBefore;
 
                     for (var variable = 0; variable < tracked.Count; variable++)
                     {
-                        var value = outputs.Value(variable + 1);
-                        value.CopyTo(values[variable][chain].AsSpan(index * value.Length));
+                        variables[variable].Record(chain, index, outputs.Value(variable + 1));
                     }
                 }
             }
 
             return result;
+        }
+    }
+
+    /// <summary>Multiplies the previous weights by the likelihoods of the new data, in log space.</summary>
+    private static void CombineWeights(double[][] previous, double[][] likelihoods, int repeats)
+    {
+        // Subtract one constant across all chains from each set before adding them. Otherwise a common log
+        // likelihood of, say, -1e30 would round away every difference of order one in the previous weights.
+        var highestWeight = previous.Max(static chain => chain.Max());
+        var highestLikelihood = likelihoods.Max(static chain => chain.Max());
+
+        if (double.IsNegativeInfinity(highestLikelihood))
+        {
+            return;
+        }
+
+        for (var chain = 0; chain < likelihoods.Length; chain++)
+        {
+            var values = likelihoods[chain];
+            for (var i = 0; i < values.Length; i++)
+            {
+                values[i] = (values[i] - highestLikelihood) + (previous[chain][i / repeats] - highestWeight);
+            }
         }
     }
 }

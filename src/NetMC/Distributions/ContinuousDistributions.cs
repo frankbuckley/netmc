@@ -25,8 +25,11 @@ public sealed class Normal(Expr mean, Expr sd) : Distribution
 
         for (var i = 0; i < values.Length; i++)
         {
+            var centre = Element(means, i);
             var spread = Element(sds, i);
-            values[i] = spread > 0 ? Element(means, i) + (spread * random.NextNormal()) : double.NaN;
+            values[i] = double.IsFinite(centre) && spread is > 0 and <= double.MaxValue
+                ? centre + (spread * random.NextNormal())
+                : double.NaN;
         }
     }
 }
@@ -54,7 +57,7 @@ public sealed class HalfNormal(Expr scale) : Distribution
         for (var i = 0; i < values.Length; i++)
         {
             var spread = Element(scales, i);
-            values[i] = spread > 0 ? spread * Math.Abs(random.NextNormal()) : double.NaN;
+            values[i] = spread is > 0 and <= double.MaxValue ? spread * Math.Abs(random.NextNormal()) : double.NaN;
         }
     }
 }
@@ -88,7 +91,9 @@ public sealed class LogNormal(Expr meanOfLog, Expr sdOfLog) : Distribution
 
         for (var i = 0; i < values.Length; i++)
         {
-            values[i] = Math.Exp(values[i]);
+            var value = Math.Exp(values[i]);
+            // A log-normal draw must be positive, even when exponentiation underflows.
+            values[i] = value == 0 ? double.NaN : value;
         }
     }
 
