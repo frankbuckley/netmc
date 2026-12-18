@@ -11,16 +11,23 @@ public sealed class Constant : Expr
 
     /// <summary>Creates a vector from a copy of <paramref name="values"/>.</summary>
     public Constant(ReadOnlySpan<double> values)
-        : base(values.Length)
-    {
-        ArgumentOutOfRangeException.ThrowIfZero(values.Length, nameof(values));
-        Buffer = values.ToArray();
-    }
+        : this(values.Length, nameof(values)) => values.CopyTo(Buffer);
 
     /// <summary>Creates a vector from whole numbers, such as counts.</summary>
     public Constant(ReadOnlySpan<int> values)
-        : this(ToDoubles(values))
+        : this(values.Length, nameof(values))
     {
+        for (var i = 0; i < values.Length; i++)
+        {
+            Buffer[i] = values[i];
+        }
+    }
+
+    private Constant(int length, string parameterName)
+        : base(length)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(length, parameterName);
+        Buffer = new double[length];
     }
 
     /// <summary>The numbers.</summary>
@@ -49,15 +56,11 @@ public sealed class Constant : Expr
         // A constant has no inputs to pass a gradient to.
     }
 
-    private static double[] ToDoubles(ReadOnlySpan<int> values)
+    /// <summary>Evaluates a constant expression directly into its own buffer before sharing it.</summary>
+    internal static Constant Evaluate(Expr expression, ReadOnlySpan<double[]> inputs)
     {
-        var result = new double[values.Length];
-
-        for (var i = 0; i < values.Length; i++)
-        {
-            result[i] = values[i];
-        }
-
+        var result = new Constant(expression.Length, nameof(expression));
+        expression.Forward(inputs, result.Buffer);
         return result;
     }
 }

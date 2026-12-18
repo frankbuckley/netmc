@@ -23,10 +23,6 @@ public abstract class Distribution
     internal virtual void Draw(RandomSource random, GraphEvaluator parameters, Span<double> values) =>
         throw new NotSupportedException($"NetMC cannot yet draw random values from {GetType().Name}.");
 
-    /// <summary>The value of a parameter for one element. A scalar parameter applies to every element.</summary>
-    private protected static double Element(ReadOnlySpan<double> parameter, int element) =>
-        parameter[parameter.Length == 1 ? 0 : element];
-
     /// <summary>Throws when observed data could not have come from this distribution.</summary>
     internal virtual void CheckObserved(Constant observed)
     {

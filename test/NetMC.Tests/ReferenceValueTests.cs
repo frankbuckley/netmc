@@ -132,6 +132,21 @@ public class ReferenceValueTests
         [-4.280099327264789, -1.4647330062449155, -14.447673651911234]);
 
     [Fact]
+    public void Binomial_keeps_rare_events_when_one_minus_p_rounds_to_one()
+    {
+        // For n trials with p = 1/n, both P(0) and P(1) approach exp(-1) with error of order 1/n.
+        AssertLogDensity(new Binomial(1e20, 1e-20), [0, 1], [-1, -1]);
+    }
+
+    [Fact]
+    public void Binomial_counts_either_successes_or_failures_without_cancellation()
+    {
+        // At p = 1 - 1/n the number of failures has the same distribution.
+        const double Trials = 1L << 50;
+        AssertLogDensity(new Binomial(Trials, 1 - (1 / Trials)), [Trials, Trials - 1], [-1, -1]);
+    }
+
+    [Fact]
     public void BetaBinomial() => AssertLogDensity(
         new BetaBinomial(12, 0.3, 4.5),
         [0, 4, 12],

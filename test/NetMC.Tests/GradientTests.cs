@@ -33,6 +33,8 @@ public class GradientTests
         ["log sigmoid"] = () => LogSigmoid(s_x) + LogSigmoid(-s_x),
         ["log gamma"] = () => LogGamma(s_x),
         ["log of a power"] = () => LogPower(s_x, 3 * s_s) + LogPower(s_s, s_x),
+        ["log of a power of 1 - x"] = () => LogPower(s_x, 3 * s_s, complement: true),
+        ["log of a power of an exponential"] = () => LogPower(Exp(s_s), s_x),
         ["log of a rising power"] = () => LogRisingPower(s_x, 3 * s_s) + LogRisingPower(20 * s_s, s_x),
         ["logit"] = () => Logit(s_x),
         ["logit of a sigmoid"] = () => Logit(Sigmoid(s_x)),
@@ -205,6 +207,22 @@ public class GradientTests
     /// when the probability rounds to 1.
     /// </summary>
     [Theory]
+    [InlineData(double.PositiveInfinity, 10)]
+    [InlineData(double.NegativeInfinity, 0)]
+    public void The_zero_power_of_a_zero_probability_is_one_even_after_rewriting(double logit, int successes)
+    {
+        var parameter = new ParameterExpr(0, 1);
+        var evaluator = new GraphEvaluator(new Binomial(10, Sigmoid(parameter)).LogDensity(successes));
+        var gradient = new double[1];
+
+        evaluator.Forward([logit]);
+        evaluator.Backward(gradient);
+
+        Assert.Equal(0, evaluator.Value(0)[0], 1e-14);
+        Assert.Equal(0, gradient[0]);
+    }
+
+    [Theory]
     [InlineData(10)]
     [InlineData(0)]
     public void Certain_outcomes_have_a_log_density_of_zero(int successes)
@@ -291,6 +309,32 @@ public class GradientTests
         Assert.Throws<ArgumentException>(() => Dot(s_matrix, 1));
         Assert.Throws<ArgumentNullException>(() => Dot(s_matrix, null!));
         Assert.Throws<ArgumentNullException>(() => Dot(null!, 1));
+    }
+
+    [Fact]
+    public void A_row_cannot_wrap_to_another_row()
+    {
+        var matrix = new Matrix(new double[,] { { 1, 2 } });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => matrix.Row(int.MinValue));
+        Assert.Throws<ArgumentOutOfRangeException>(() => matrix.Row(matrix.Rows));
+    }
+
+    [Fact]
+    public void Constants_still_own_their_data_after_folding()
+    {
+        int[] counts = [1, 2];
+        double[] data = [3, 4];
+        Constant left = counts;
+        Constant right = data;
+        var sum = Assert.IsType<Constant>(left + right);
+
+        counts[0] = 10;
+        data[0] = 20;
+
+        Assert.Equal([1.0, 2.0], left.Values.ToArray());
+        Assert.Equal([3.0, 4.0], right.Values.ToArray());
+        Assert.Equal([4.0, 6.0], sum.Values.ToArray());
     }
 
     [Fact]

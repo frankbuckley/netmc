@@ -11,7 +11,9 @@ internal static class SpecialFunctions
     private static readonly Vector<double> s_seriesFrom = new(SeriesFrom);
 
     /// <summary>From here up, log Γ(x + n) - log Γ(x) is rearranged. Below, subtracting loses only about 1e-12.</summary>
-    private static readonly Vector<double> s_rearrangeFrom = new(1000);
+    internal const int RearrangeFrom = 1000;
+
+    private static readonly Vector<double> s_rearrangeFrom = new(RearrangeFrom);
 
     private static readonly Vector<double> s_half = new(0.5);
     private static readonly Vector<double> s_halfLogTwoPi = new(0.91893853320467274178);
@@ -32,6 +34,15 @@ internal static class SpecialFunctions
         }
 
         return double.IsPositiveInfinity(sum) ? sum : Math.Log(sum) * (x / (sum - 1));
+    }
+
+    /// <summary>log(1 - x) for each x, accurate even when 1 - x rounds to 1.</summary>
+    public static void LogOneMinus(ReadOnlySpan<double> x, Span<double> result)
+    {
+        for (var i = 0; i < x.Length; i++)
+        {
+            result[i] = LogOnePlus(-x[i]);
+        }
     }
 
     /// <summary>The logarithm of the gamma function for each x &gt; 0.</summary>

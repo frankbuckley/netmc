@@ -14,7 +14,7 @@ public sealed class Binomial(Constant trials, Expr probability) : Distribution
     /// <inheritdoc/>
     public override Expr LogDensity(Expr value) =>
         Trials.LogWays(trials, value)
-        + LogPower(probability, value) + LogPower(OneMinus(probability), trials - value);
+        + LogPower(probability, value) + LogPower(probability, trials - value, complement: true);
 
     internal override void CheckObserved(Constant observed)
     {
@@ -62,22 +62,44 @@ public sealed class BetaBinomial(Constant trials, Expr mean, Expr concentration)
 internal static class Trials
 {
     /// <summary>The log of the number of orders in which the successes could have come: "trials choose successes".</summary>
-    public static Expr LogWays(Expr trials, Expr successes) =>
-        LogGamma(trials + 1) - LogGamma(successes + 1) - LogGamma(trials - successes + 1);
+    public static Expr LogWays(Constant trials, Expr successes)
+    {
+        // For k rare successes (or failures), use the k factors ending at trials. Subtracting the logs
+        // of two large factorials can lose even the entire answer when k is small.
+        if (successes is Constant counts
+            && trials.Values.ContainsAnyExceptInRange(0, SpecialFunctions.RearrangeFrom - 1))
+        {
+            var smaller = new double[BroadcastLength(trials, counts)];
 
-    /// <summary>Throws unless every count of failures is a whole number from zero.</summary>
+            for (var i = 0; i < smaller.Length; i++)
+            {
+                var n = Element(trials.Values, i);
+                var k = Element(counts.Values, i);
+                smaller[i] = Math.Min(k, n - k);
+            }
+
+            Expr count = smaller;
+            return LogRisingPower(trials - count + 1, count) - LogGamma(count + 1);
+        }
+
+        return LogGamma(trials + 1) - LogGamma(successes + 1) - LogGamma(trials - successes + 1);
+    }
+
+    /// <summary>Throws unless every trial count is a whole number at least as large as the successes.</summary>
     public static void Check(Constant trials, Constant observed)
     {
-        var failures = (Constant)(trials - observed);
+        var length = BroadcastLength(trials, observed);
 
-        for (var i = 0; i < failures.Length; i++)
+        for (var i = 0; i < length; i++)
         {
-            if (failures.Values[i] < 0)
+            var total = Element(trials.Values, i);
+
+            if (total < Element(observed.Values, i))
             {
                 throw new ArgumentException($"Observation {i} has more successes than trials.", nameof(observed));
             }
 
-            if (!double.IsInteger(failures.Values[i]))
+            if (!double.IsInteger(total))
             {
                 throw new ArgumentException($"Observation {i} does not have a whole number of trials.", nameof(trials));
             }

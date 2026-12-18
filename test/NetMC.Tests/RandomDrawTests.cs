@@ -142,6 +142,8 @@ public class RandomDrawTests
     [InlineData(0)]
     [InlineData(-1)]
     [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
     public void Parameters_a_distribution_does_not_allow_give_NaN(double invalid)
     {
         Assert.Equal(double.NaN, Draw(new Normal(0, invalid), count: 1)[0]);
@@ -153,8 +155,11 @@ public class RandomDrawTests
     }
 
     [Fact]
-    public void An_infinite_shape_gives_NaN() =>
-        Assert.Equal(double.NaN, new RandomSource(1, 0).NextLogGamma(double.PositiveInfinity));
+    public void A_log_normal_draw_cannot_be_zero()
+    {
+        Assert.Equal(double.NaN, Draw(new LogNormal(double.NegativeInfinity, 1), count: 1)[0]);
+        Assert.Equal(double.NaN, Draw(new LogNormal(-1000, 1), count: 1)[0]);
+    }
 
     [Fact]
     public void A_distribution_that_cannot_be_drawn_from_says_so()

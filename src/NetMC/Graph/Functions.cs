@@ -16,7 +16,7 @@ public static class Functions
     /// <summary>log(1 - x) for each element, accurate when x is near zero.</summary>
     /// <remarks>When x is a <see cref="Sigmoid"/>, this uses 1 - sigmoid(u) = sigmoid(-u).</remarks>
     public static Expr LogOneMinus(Expr x) =>
-        Rewrite<SigmoidExpr>(Checked(x), static u => LogSigmoid(-u)) ?? Fold(new LogOneMinusExpr(x));
+        RewriteLogOneMinus(Checked(x)) ?? Fold(new LogOneMinusExpr(x));
 
     /// <summary>The inverse logit, 1 / (1 + e^-x), which maps any number to a probability.</summary>
     public static Expr Sigmoid(Expr x) => Fold(new SigmoidExpr(Checked(x)));
@@ -52,15 +52,20 @@ public static class Functions
     /// The logarithm of x to the power n. When n is 0 it is 0, even if x has rounded to 0: log(x) alone would then be
     /// infinite, and 0 times infinity is not a number.
     /// </summary>
-    internal static Expr LogPower(Expr x, Expr n)
+    /// <param name="x">The base, or its complement.</param>
+    /// <param name="n">The exponent.</param>
+    /// <param name="complement">Use 1 - x as the base, retaining precision for small x.</param>
+    internal static Expr LogPower(Expr x, Expr n, bool complement = false)
     {
-        if (RewriteLog(Checked(x)) is { } log)
+        var log = complement ? RewriteLogOneMinus(Checked(x)) : RewriteLog(Checked(x));
+
+        if (log is not null)
         {
-            return n * log;
+            return new LogPowerFromLogExpr(log, Checked(n));
         }
 
         var length = BroadcastLength(x, n);
-        return Fold(new LogPowerExpr(Broadcast(x, length), Broadcast(n, length)));
+        return Fold(new LogPowerExpr(Broadcast(x, length), Broadcast(n, length), complement));
     }
 
     /// <summary>
@@ -99,6 +104,9 @@ public static class Functions
         return new GatherExpr(inner.Inputs[0], combined);
     }
 
+    /// <summary>One element of a broadcast input. A scalar applies to every element.</summary>
+    internal static double Element(ReadOnlySpan<double> values, int index) => values[values.Length == 1 ? 0 : index];
+
     /// <summary>The length of an expression over inputs of these lengths.</summary>
     internal static int BroadcastLength(params ReadOnlySpan<Expr> inputs)
     {
@@ -128,6 +136,8 @@ public static class Functions
 
     private static Expr? RewriteLog(Expr x) =>
         Rewrite<ExpExpr>(x, static u => u) ?? Rewrite<SigmoidExpr>(x, LogSigmoid);
+
+    private static Expr? RewriteLogOneMinus(Expr x) => Rewrite<SigmoidExpr>(x, static u => LogSigmoid(-u));
 
     /// <summary>
     /// If x is <typeparamref name="TFunction"/> of some u, or elements picked from it by an index, returns
@@ -167,9 +177,7 @@ public static class Functions
             inputs[i] = constant.Buffer;
         }
 
-        var value = new double[expression.Length];
-        expression.Forward(inputs, value);
-        return new Constant(value);
+        return Constant.Evaluate(expression, inputs);
     }
 
     private static Expr Checked(Expr x)

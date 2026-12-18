@@ -89,7 +89,7 @@ internal sealed class AddExpr(Expr left, Expr right) : Expr(Functions.BroadcastL
     }
 }
 
-internal sealed class MultiplyExpr(Expr left, Expr right) : Expr(Functions.BroadcastLength(left, right), left, right)
+internal class MultiplyExpr(Expr left, Expr right) : Expr(Functions.BroadcastLength(left, right), left, right)
 {
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
     {
@@ -296,15 +296,8 @@ internal sealed class LogExpr(Expr x) : ElementwiseExpr(x)
 
 internal sealed class LogOneMinusExpr(Expr x) : ElementwiseExpr(x)
 {
-    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
-    {
-        var x = inputs[0];
-
-        for (var i = 0; i < x.Length; i++)
-        {
-            output[i] = SpecialFunctions.LogOnePlus(-x[i]);
-        }
-    }
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output) =>
+        SpecialFunctions.LogOneMinus(inputs[0], output);
 
     private protected override void Derivative(ReadOnlySpan<double> x, ReadOnlySpan<double> y, Span<double> result)
     {
@@ -400,11 +393,34 @@ internal abstract class PairwiseExpr(Expr x, Expr n) : Expr(x.Length, x, n)
     }
 }
 
-internal sealed class LogPowerExpr(Expr x, Expr n) : PairwiseExpr(x, n)
+/// <summary>When the logarithm is known already, the log power is its product with the exponent.</summary>
+internal sealed class LogPowerFromLogExpr(Expr log, Expr n) : MultiplyExpr(log, n)
 {
     internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
     {
-        TensorPrimitives.Log(inputs[0], output);
+        base.Forward(inputs, output);
+
+        if (!output.Contains(double.NaN))
+        {
+            return;
+        }
+
+        // A zero base has log -infinity. Replace only the NaN from raising it to the power zero.
+        for (var i = 0; i < output.Length; i++)
+        {
+            if (double.IsNegativeInfinity(Functions.Element(inputs[0], i)) && Functions.Element(inputs[1], i) == 0)
+            {
+                output[i] = 0;
+            }
+        }
+    }
+}
+
+internal sealed class LogPowerExpr(Expr x, Expr n, bool complement) : PairwiseExpr(x, n)
+{
+    internal override void Forward(ReadOnlySpan<double[]> inputs, Span<double> output)
+    {
+        LogBase(inputs[0], output);
         TensorPrimitives.Multiply(output, inputs[1], output);
         ClearZeroPowers(inputs[0], inputs[1], output);
     }
@@ -412,19 +428,40 @@ internal sealed class LogPowerExpr(Expr x, Expr n) : PairwiseExpr(x, n)
     private protected override void DerivativeOfX(
         ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result)
     {
-        TensorPrimitives.Divide(n, x, result);
+        if (complement)
+        {
+            TensorPrimitives.Subtract(x, 1, result);
+            TensorPrimitives.Divide(n, result, result);
+        }
+        else
+        {
+            TensorPrimitives.Divide(n, x, result);
+        }
+
         ClearZeroPowers(x, n, result);
     }
 
     private protected override void DerivativeOfN(
-        ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result) => TensorPrimitives.Log(x, result);
+        ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result) => LogBase(x, result);
 
-    /// <summary>Leaves a negative x alone, because its logarithm does not exist.</summary>
-    private static void ClearZeroPowers(ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result)
+    private void LogBase(ReadOnlySpan<double> x, Span<double> result)
+    {
+        if (complement)
+        {
+            SpecialFunctions.LogOneMinus(x, result);
+        }
+        else
+        {
+            TensorPrimitives.Log(x, result);
+        }
+    }
+
+    /// <summary>Leaves a negative base alone, because its logarithm does not exist.</summary>
+    private void ClearZeroPowers(ReadOnlySpan<double> x, ReadOnlySpan<double> n, Span<double> result)
     {
         for (var i = 0; i < result.Length; i++)
         {
-            if (n[i] == 0 && x[i] >= 0)
+            if (n[i] == 0 && (complement ? x[i] <= 1 : x[i] >= 0))
             {
                 result[i] = 0;
             }
