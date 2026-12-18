@@ -83,6 +83,54 @@ public class ChainDiagnosticsTests
     }
 
     [Fact]
+    public void Rounding_a_constant_does_not_create_variation()
+    {
+        // Rounding the average of three copies of 0.1 must not create variation in either half.
+        double[][] chains = [[0.1, 0.1, 0.1, 0.1, 0.1, 0.1], [0.1, 0.1, 0.1, 0.1, 0.1, 0.1]];
+        double[][] weights = [[1, 2, 1, 2, 1, 2], [2, 1, 2, 1, 2, 1]];
+
+        Assert.Equal(double.NaN, ChainDiagnostics.EffectiveSampleSize(chains));
+        Assert.Equal(double.NaN, ChainDiagnostics.EffectiveSampleSize(chains, weights));
+        Assert.Equal(double.NaN, ChainDiagnostics.SplitRHat(chains));
+    }
+
+    [Fact]
+    public void Chains_stuck_at_different_values_have_infinite_r_hat()
+    {
+        double[][] chains = [[0, 0, 0, 0, 0, 0], [0.1, 0.1, 0.1, 0.1, 0.1, 0.1]];
+
+        Assert.Equal(double.PositiveInfinity, ChainDiagnostics.SplitRHat(chains));
+    }
+
+    [Fact]
+    public void Overflowing_variance_cannot_look_like_a_large_effective_sample_size()
+    {
+        double[][] chains = [[1e200, -1e200, 1e200, -1e200]];
+
+        Assert.Equal(double.NaN, ChainDiagnostics.EffectiveSampleSize(chains));
+    }
+
+    [Fact]
+    public void Splitting_an_odd_length_chain_skips_the_middle_draw_and_preserves_the_input()
+    {
+        double[] chain = [1, 2, 3, 50, 4, 5, 6];
+
+        Assert.Equal(ChainDiagnostics.Evaluate([[1, 2, 3, 4, 5, 6]]), ChainDiagnostics.Evaluate([chain]));
+        Assert.Equal([1, 2, 3, 50, 4, 5, 6], chain);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void A_nonfinite_draw_invalidates_both_diagnostics(double value)
+    {
+        double[][] chains = [[1, 2, value, 3, 4]];
+        Assert.Equal(double.NaN, ChainDiagnostics.SplitRHat(chains));
+        Assert.Equal(double.NaN, ChainDiagnostics.EffectiveSampleSize(chains));
+    }
+
+    [Fact]
     public void Chains_of_different_lengths_are_rejected() =>
         Assert.Throws<ArgumentException>(() => ChainDiagnostics.SplitRHat([new double[10], new double[11]]));
 
@@ -96,6 +144,18 @@ public class ChainDiagnosticsTests
 
         Assert.Equal(
             1, ChainDiagnostics.EffectiveSampleSize(chains, weights) / ChainDiagnostics.EffectiveSampleSize(chains), 1e-9);
+    }
+
+    [Theory]
+    [InlineData(double.MaxValue)]
+    [InlineData(double.Epsilon)]
+    public void The_scale_of_the_weights_does_not_change_effective_sample_size(double weight)
+    {
+        double[][] chains = [[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], [0.4, 0.2, 0.6, 0.5, 0.3, 0.1]];
+        double[][] weights = [.. chains.Select(chain => Enumerable.Repeat(weight, chain.Length).ToArray())];
+
+        var unweighted = ChainDiagnostics.EffectiveSampleSize(chains);
+        Assert.Equal(unweighted, ChainDiagnostics.EffectiveSampleSize(chains, weights), 1e-12);
     }
 
     /// <summary>

@@ -315,15 +315,17 @@ public sealed class PosteriorVariable
         if (_weights is null)
         {
             Array.Sort(draws);
+            var (sampleMean, sampleVariance) = Statistics.MeanAndVariance(draws);
+            var (effectiveSampleSize, rHat) = ChainDiagnostics.Evaluate(chains);
 
             return new ElementSummary(
                 name,
-                TensorPrimitives.Average<double>(draws),
-                Math.Sqrt(Statistics.Variance(draws)),
+                sampleMean,
+                Math.Sqrt(sampleVariance),
                 Statistics.Quantile(draws, 0.05),
                 Statistics.Quantile(draws, 0.95),
-                ChainDiagnostics.EffectiveSampleSize(chains),
-                ChainDiagnostics.SplitRHat(chains));
+                effectiveSampleSize,
+                rHat);
         }
 
         double[] weights = [.. _weights.SelectMany(static chain => chain)];
