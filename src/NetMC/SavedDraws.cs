@@ -86,6 +86,9 @@ internal sealed class SavedDraws
     [JsonRequired]
     public double[][]? LogWeights { get; set; }
 
+    // Files from before moves existed have none, and an older reader can ignore them: the draws are the same.
+    public int Moves { get; set; }
+
     public static void Write(Posterior posterior, Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -103,6 +106,7 @@ internal sealed class SavedDraws
                 [.. chain.Select(static draw => draw.LeapfrogSteps)],
                 [.. chain.Select(static draw => draw.Diverged)]))],
             LogWeights = posterior.LogWeights,
+            Moves = posterior.Moves,
         };
 
         JsonSerializer.Serialize(stream, saved, SavedDrawsContext.Default.SavedDraws);
@@ -135,6 +139,7 @@ internal sealed class SavedDraws
     {
         Require(Variables is { Length: > 0 } && Statistics is { Length: > 0 }, "they have no variables or no chains");
         Require(Updates >= 0, "the number of updates is below zero");
+        Require(Moves >= 0 && (Moves == 0 || (Updates > 0 && LogWeights is null)), "the number of moves is invalid");
         var chains = Statistics.Length;
         var draws = 0;
 
@@ -215,7 +220,7 @@ internal sealed class SavedDraws
 
         try
         {
-            return new Posterior(Variables, statistics, LogWeights, Seed, Updates);
+            return new Posterior(Variables, statistics, LogWeights, Seed, Updates, Moves);
         }
         catch (ArgumentException exception)
         {

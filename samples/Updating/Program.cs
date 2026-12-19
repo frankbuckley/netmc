@@ -59,13 +59,13 @@ int[] newScores = [.. testedAt.Select(age => SimulateScore(age, TrueStanding))];
 
 Console.WriteLine();
 Console.WriteLine($"The new child's expected score at 60 months is really {Questions * TrueShare(60, TrueStanding):F1}.");
-Console.WriteLine("tests   estimate   90% interval   effective sample size   time");
+Console.WriteLine("tests   estimate   90% interval   effective sample size   Pareto k   time");
 
 for (var tests = 0; tests <= testedAt.Length; tests++)
 {
     watch.Restart();
-    var estimate = Update(population, testedAt[..tests], newScores[..tests])[At60].Summary();
-    Report($"{tests,5}", estimate, watch.Elapsed);
+    var updated = Update(population, testedAt[..tests], newScores[..tests]);
+    Report($"{tests,5}", updated[At60].Summary(), updated.ParetoK, watch.Elapsed);
 }
 
 // Compare the update with a fresh fit using all three scores. Expect some Monte Carlo variation.
@@ -78,7 +78,7 @@ for (var test = 0; test < testedAt.Length; test++)
 
 watch.Restart();
 var refit = Study(Children + 1).Sample(draws: 1000, tune: 1000, chains: 4, targetAccept: 0.9, seed: 2);
-Report("refit", refit[At60].Summary(Children), watch.Elapsed);
+Report("refit", refit[At60].Summary(Children), double.NaN, watch.Elapsed);
 
 // The model of the study. It also works out each child's expected score at 60 months.
 Model Study(int children)
@@ -121,10 +121,12 @@ Posterior Update(Posterior from, double[] ages, int[] observed)
 static Expr Share(Expr start, Expr growth, Expr level, double[] ages) =>
     Sigmoid(start + (growth * ages.Select(static age => age - 24).ToArray()) + level);
 
-static void Report(string label, ElementSummary estimate, TimeSpan time) =>
+// Pareto k says whether the weights of an update can be trusted. Draws without weights have none.
+static void Report(string label, ElementSummary estimate, double paretoK, TimeSpan time) =>
     Console.WriteLine(
         $"{label}   {estimate.Mean,8:F1}   {estimate.Lower:F1} to {estimate.Upper:F1}"
-        + $"   {estimate.EffectiveSampleSize,21:F0}   {time.TotalMilliseconds:F0} ms");
+        + $"   {estimate.EffectiveSampleSize,21:F0}   {(double.IsNaN(paretoK) ? string.Empty : paretoK.ToString("F2")),8}"
+        + $"   {time.TotalMilliseconds:F0} ms");
 
 static double TrueShare(double age, double standing) =>
     1 / (1 + Math.Exp(2 - (0.06 * (age - 24)) - (0.8 * standing)));

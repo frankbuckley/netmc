@@ -28,7 +28,12 @@ public sealed class Model
 
     // The parameters and fitted values that this model made. An evaluator finds each by its place among them.
     private readonly HashSet<Expr> _inputs = new(ReferenceEqualityComparer.Instance);
+
+    // For a fit, the log posterior density. For an update, the log likelihood of the new data, which weighs each draw.
     private Expr _logDensity = 0;
+
+    // For an update, the log prior density of the new parameters on their unbounded scale, given the fitted values.
+    private Expr _logPrior = 0;
     private int _parameterCount;
     private int _fittedLength;
     private bool _hasData;
@@ -266,6 +271,11 @@ public sealed class Model
     /// by the likelihood of the new data.
     /// </para>
     /// <para>
+    /// If a few draws carry most of the weight, as <see cref="Posterior.ParetoK"/> shows, and the model has new
+    /// parameters, the update resamples the draws and moves each one <paramref name="moves"/> times. The draws then
+    /// count the same. <see cref="ResampleMove"/> describes how.
+    /// </para>
+    /// <para>
     /// Check the effective sample size for each estimate. Raising <paramref name="drawsEach"/> explores the new
     /// parameters more thoroughly. If the fitted draws poorly cover the values favoured by the new data, fit again
     /// with all the data.
@@ -279,14 +289,21 @@ public sealed class Model
     /// A seed that makes the result repeatable, or null to choose one at random. It can be the seed of the fit, or of an
     /// earlier update: each update takes random numbers that no step before it used.
     /// </param>
+    /// <param name="moves">
+    /// How many times to move each draw if the weights are too uneven. Zero keeps the weights however uneven they are.
+    /// </param>
     /// <param name="cancellationToken">Stops the update early.</param>
-    /// <returns>The new parameters and deterministic quantities, with a weight for each draw.</returns>
-    public Posterior Update(int drawsEach = 10, ulong? seed = null, CancellationToken cancellationToken = default)
+    /// <returns>
+    /// The new parameters and deterministic quantities, with a weight for each draw unless the draws were moved.
+    /// </returns>
+    public Posterior Update(
+        int drawsEach = 10, ulong? seed = null, int moves = 10, CancellationToken cancellationToken = default)
     {
         var fitted = _fitted ?? throw new InvalidOperationException(
             "This model was not created from a fit, so there is nothing to update. Call Sample to fit it.");
 
         ArgumentOutOfRangeException.ThrowIfLessThan(drawsEach, 1);
+        ArgumentOutOfRangeException.ThrowIfNegative(moves);
 
         if (_tracked.Count == 0)
         {
@@ -298,12 +315,9 @@ public sealed class Model
 
         return Reweighting.Run(
             fitted,
-            _fittedInputs,
-            _newParameters,
-            _logDensity,
-            _hasData,
-            _tracked,
+            new UpdateDefinition(_fittedInputs, _newParameters, _logPrior, _logDensity, _hasData, _tracked),
             drawsEach,
+            moves,
             seed ?? RandomSource.NewSeed(),
             cancellationToken);
     }
@@ -345,28 +359,33 @@ public sealed class Model
                 $"The prior has length {prior.Length}, but the dimension has length {length}.", nameof(prior));
         }
 
+        // An update draws a new parameter from its prior, so it needs a distribution that can be drawn from.
+        if (_fitted is not null)
+        {
+            _ = prior.Parameters;
+        }
+
+        // NUTS works on an unbounded scale. A fit needs it to sample every parameter, and an update needs it to move
+        // new parameters when their weights are too uneven: see ResampleMove.
         var parameter = new ParameterExpr(_parameterCount, length);
-        Expr value = parameter;
+        var (value, logJacobian) = Transform.Constrain(parameter, prior.Support);
+        var logDensity = Sum(prior.LogDensity(value));
+
+        if (logJacobian is not null)
+        {
+            logDensity += Sum(logJacobian);
+        }
+
+        AddName(name);
 
         if (_fitted is null)
         {
-            (value, var logJacobian) = Transform.Constrain(parameter, prior.Support);
-            var logDensity = Sum(prior.LogDensity(value));
-
-            if (logJacobian is not null)
-            {
-                logDensity += Sum(logJacobian);
-            }
-
-            AddName(name);
             _logDensity += logDensity;
         }
         else
         {
-            // An update draws a new parameter from its prior. That needs neither an unbounded scale nor the prior's
-            // density, only a distribution that can be drawn from.
-            _ = prior.Parameters;
-            AddName(name);
+            // The prior's density does not weigh the draws, but it is part of the target if they are moved.
+            _logPrior += logDensity;
             _newParameters.Add(new NewParameter(name, parameter, prior));
         }
 
@@ -401,7 +420,7 @@ public sealed class Model
     /// </summary>
     private void CheckInputs()
     {
-        var pending = new Stack<Expr>([_logDensity, .. _tracked.Select(static variable => variable.Value)]);
+        var pending = new Stack<Expr>([_logDensity, _logPrior, .. _tracked.Select(static variable => variable.Value)]);
 
         foreach (var parameter in _newParameters)
         {

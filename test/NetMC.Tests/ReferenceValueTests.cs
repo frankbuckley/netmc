@@ -101,6 +101,20 @@ public class ReferenceValueTests
     public void LogOnePlus(double x, double expected) =>
         Assert.Equal(1, SpecialFunctions.LogOnePlus(x) / expected, 1e-15);
 
+    /// <summary>Python's math.expm1.</summary>
+    [Theory]
+    [InlineData(1e-300, 1e-300)]
+    [InlineData(-1e-12, -9.999999999995e-13)]
+    [InlineData(1e-10, 1.00000000005e-10)]
+    [InlineData(3e-5, 3.0000450004500034e-5)]
+    [InlineData(-0.5, -0.3934693402873666)]
+    [InlineData(0.75, 1.1170000166126746)]
+    [InlineData(-40, -1)]
+    [InlineData(3, 19.085536923187668)]
+    [InlineData(700, 1.0142320547350045e304)]
+    public void ExpMinusOne(double x, double expected) =>
+        Assert.Equal(1, SpecialFunctions.ExpMinusOne(x) / expected, 1e-15);
+
     [Fact]
     public void Normal() => AssertLogDensity(
         new Normal(1.5, 0.7),
