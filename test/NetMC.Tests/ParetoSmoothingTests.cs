@@ -129,6 +129,25 @@ public class ParetoSmoothingTests
         Assert.All(logWeights.Skip(900), static logWeight => Assert.Equal(double.NegativeInfinity, logWeight));
     }
 
+    /// <summary>
+    /// Only 160 of 4,000 draws carry any weight, fewer than the tail of 189 needs. A fit would give the others the
+    /// weights of their ranks, as though the new data allowed them. A weight that underflows to zero counts as none.
+    /// </summary>
+    [Theory]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(-1e4)]
+    public void Too_few_draws_with_weight_to_fill_the_tail_cannot_be_judged(double withoutWeight)
+    {
+        double[] logRatios = [.. LogRatios("Pareto 0.5", 160), .. Enumerable.Repeat(withoutWeight, 3840)];
+        var (logWeights, paretoK) = ParetoSmoothing.Smooth(logRatios);
+        var total = Math.Log(logRatios.Take(160).Sum(Math.Exp));
+
+        Assert.Equal(189, ParetoSmoothing.TailLength(logRatios.Length, 1));
+        Assert.Equal(double.PositiveInfinity, paretoK);
+        Assert.All(logWeights.Take(160), (logWeight, i) => Assert.Equal(logRatios[i] - total, logWeight, 1e-14));
+        Assert.All(logWeights.Skip(160), static logWeight => Assert.Equal(0, Math.Exp(logWeight)));
+    }
+
     [Fact]
     public void Weights_that_cannot_be_smoothed_are_rejected()
     {

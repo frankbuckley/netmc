@@ -61,8 +61,8 @@ public static class ParetoSmoothing
     /// <returns>
     /// The log of each smoothed weight, in the same order, and Pareto k, the estimated shape of the tail. The
     /// exponentials of the log weights add up to 1. Pareto k is +∞ if the tail cannot be fitted, as when there are
-    /// fewer than 25 draws or one draw carries nearly all the weight. It is -∞ if the largest weights are all equal,
-    /// so that no draw stands out.
+    /// fewer than 25 draws or too few draws carry any weight to fill the tail. It is -∞ if the largest weights are all
+    /// equal, so that no draw stands out.
     /// </returns>
     public static SmoothedWeights Smooth(ReadOnlySpan<double> logRatios, double relativeEfficiency = 1)
     {
@@ -148,7 +148,7 @@ public static class ParetoSmoothing
         if (!(quartile > 0))
         {
             // The grid divides by the first quartile. At least a quarter of the values are zero, so they do not look
-            // like a tail. When the values are weights, this happens if one draw carries nearly all the weight.
+            // like a tail. When the values are weights, this happens if many equal the largest weight below the tail.
             return (double.PositiveInfinity, double.NaN);
         }
 
@@ -217,6 +217,13 @@ public static class ParetoSmoothing
         var start = draws - tailLength;
         var tail = sorted.AsSpan(start);
         var largest = tail[^1];
+
+        if (Math.Exp(tail[0]) == 0)
+        {
+            // Too few draws carry any weight to fill the tail. Smoothing would also give a draw without weight the
+            // weight of its rank, as though the new data allowed it.
+            return double.PositiveInfinity;
+        }
 
         if (tail[0] == largest)
         {
