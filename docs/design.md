@@ -1,6 +1,7 @@
 # Design
 
 This guide follows a model from its definition to its draws. Read the code in the same order.
+For planned changes to the public API, see the [API proposal](api-proposal.md).
 
 ## 1. A model records a graph
 
