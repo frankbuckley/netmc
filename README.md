@@ -82,8 +82,11 @@ dotnet test --solution NetMC.slnx -c Release
 
 ## How it works
 
-[docs/design.md](docs/design.md) follows a model from its definition to its draws and says where to read the code for
-each step. [docs/roadmap.md](docs/roadmap.md) lists what comes next.
+[Design](docs/design.md) follows a model from its definition to its draws and says where to read the code for each
+step. The [roadmap](docs/roadmap.md) gives the order of work. The [API proposal](docs/api-proposal.md) shows how
+you would use the planned features, with examples and checks against known answers. As development moves
+to [Axiotypic](https://github.com/axiotypic/axiotypic-dotnet), the [migration baseline](docs/migration-baseline.md)
+records how to reproduce the existing samples, check gradients and continue saved fits.
 
 ## Licence
 
